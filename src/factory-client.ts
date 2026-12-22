@@ -387,11 +387,42 @@ export class SdkFactoryGateway implements FactoryGateway {
       throw formatApiError('listHomeWorkstreams', res.error, res.response?.status);
     }
     const data = res.data as unknown as {
-      workstreams?: RawHomeWorkstream[];
+      workstreams?: Array<Record<string, unknown>>;
       pagination?: { hasMore?: boolean; nextCursor?: string | null };
     };
+    const workstreams: RawHomeWorkstream[] = (data.workstreams ?? []).map((item) => {
+      const rawStatus = item.status;
+      const status: SessionStatus =
+        rawStatus === 'running' || rawStatus === 'pending' || rawStatus === 'idle'
+          ? rawStatus
+          : 'idle';
+      const rawPreview = item.preview;
+      const preview =
+        typeof rawPreview === 'string'
+          ? rawPreview
+          : typeof rawPreview === 'object' &&
+              rawPreview !== null &&
+              'text' in rawPreview &&
+              typeof (rawPreview as { text: unknown }).text === 'string'
+            ? (rawPreview as { text: string }).text
+            : null;
+      return {
+        sessionId: String(item.sessionId),
+        ...(typeof item.title === 'string' ? { title: item.title } : {}),
+        status,
+        ...(item.attention !== undefined
+          ? { attention: item.attention as { kind?: string } | null }
+          : {}),
+        ...(typeof item.needsActionCount === 'number'
+          ? { needsActionCount: item.needsActionCount }
+          : {}),
+        preview,
+        createdAt: typeof item.createdAt === 'number' ? item.createdAt : 0,
+        updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
+      };
+    });
     return {
-      workstreams: data.workstreams ?? [],
+      workstreams,
       ...(data.pagination?.nextCursor ? { nextCursor: data.pagination.nextCursor } : {}),
       hasMore: Boolean(data.pagination?.hasMore),
     };
