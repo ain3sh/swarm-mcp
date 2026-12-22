@@ -331,8 +331,9 @@ export class SdkFactoryGateway implements FactoryGateway {
   }
 
   async getSession(sessionId: string): Promise<RawSession | null> {
-    const data = await orAbsent(v0('getSession', getSession({ client: this.client, path: { sessionId } })));
-    return data === null ? null : normalizeRawSession(data as unknown as Record<string, unknown>);
+    const res = await orAbsent(v0('getSession', getSession({ client: this.client, path: { sessionId } })));
+    if (res === null) return null;
+    return normalizeRawSession(res as unknown as Record<string, unknown>);
   }
 
   async listSessions(params?: {
@@ -626,7 +627,8 @@ export class SdkFactoryGateway implements FactoryGateway {
         getContextDocumentByPath({ ...this.contextOpts(), spaceId, path: docPath })
       )
     );
-    return res && { id: res.id, path: res.path, version: res.version, body: res.body };
+    if (res === null) return null;
+    return { id: res.id, path: res.path, version: res.version, body: res.body };
   }
 
   async createContextDocument(
