@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { MemoryBoardStore } from './board.js';
-import { buildApiSender, DeliverySink, formatSwarmEnvelope } from './delivery.js';
-import { classifySession, IdentityResolver } from './identity.js';
-import { SwarmMessagingService } from './messaging.js';
-import { buildStandardFixture, IDS } from './test-helpers.js';
-import { workstreamChannelId, type SwarmPolicyConfig } from './types.js';
+import { classifySession, IdentityResolver } from '../core/identity.js';
+import { workstreamChannelId, type SwarmPolicyConfig } from '../core/types.js';
+import { MemoryBoardStore } from '../messaging/board-store.js';
+import { buildApiSender, DeliverySink, formatSwarmEnvelope } from '../messaging/envelope.js';
+import { SwarmMessagingService } from '../messaging/service.js';
+import { buildStandardFixture, IDS } from './fixture.js';
 
 describe('Delivery envelope and sender attribution', () => {
   it('formats self-contained DM and board swarm envelopes without phantom DM msg handles', () => {

@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 
-import type { FactoryGateway } from './factory-client.js';
-import type {
-  BoardMessage,
-  ChannelId,
-  ChannelRecord,
-  DeliveryMode,
-  Subscription,
-} from './types.js';
-import { parseChannelId } from './types.js';
+import type { FactoryGateway } from '../core/gateway.js';
+import {
+  parseChannelId,
+  type BoardMessage,
+  type ChannelId,
+  type ChannelRecord,
+  type DeliveryMode,
+  type Subscription,
+} from '../core/types.js';
 
 export interface AppendMessageInput {
   channelId: ChannelId;

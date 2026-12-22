@@ -1,13 +1,22 @@
 # Working in swarm-mcp
 
-Keep each layer cleanly separated:
+Keep the strict one-way dependency DAG across `src/` (`core/` ← `sessions/` & `messaging/` ← `mcp/` ← `index.ts`):
 
-- `src/types.ts`: canonical vocabulary for `SessionIdentity`, board channel IDs (`ws:<workstreamId>`, `ch:<slug>`), board/subscription records, and env config.
-- `src/factory-client.ts`: sole boundary to `@factory/droid-sdk` (`/api/v0/` and Context Spaces). Keep SDK calls behind `FactoryGateway` so every service stays testable without network I/O.
-- `src/identity.ts` and `src/policy.ts`: session classification (`task`, `agent`, `orchestrator`, `session`) and pure messaging authorization (`authorize`): no messaging for `task`, intra-workstream only for `agent`, and orchestrator/`session` parity (workstream orchestrators + regular sessions, never foreign `agent`s or `task`s). Discovery is unrestricted.
-- `src/board.ts`, `src/delivery.ts`, `src/messaging.ts`: zero-hosting Context Spaces CAS board store, `[swarm ...]` envelope + sender role attribution, and unified DM/board messaging.
-- `src/discovery.ts` and `src/search.ts`: role-scoped peer `discover`, multi-term/`"phrase"`/`OR` `search_sessions` with structured facets, and anchored `read_session`.
-- `src/server.ts` and `src/index.ts`: MCP tool registration (`_meta.assemblySessionId` caller extraction, `readOnlyHint` annotations) wired to stdio.
+- `src/core/`: shared vocabulary and trust rules (imports nothing above it).
+  - `types.ts`: canonical `SessionIdentity`, board channel IDs (`ws:<workstreamId>`, `ch:<slug>`), URL/UUID normalization, ISO timestamp formatting, board/subscription records, and env config.
+  - `gateway.ts`: sole boundary to `@factory/droid-sdk` (`/api/v0/` and Context Spaces). Keep SDK calls behind `FactoryGateway` so every service stays testable without network I/O.
+  - `identity.ts` and `policy.ts`: session classification (`task`, `agent`, `orchestrator`, `session`) and pure messaging authorization (`authorize`): no messaging for `task`, intra-workstream only for `agent`, and orchestrator/`session` parity (workstream orchestrators + regular sessions, never foreign `agent`s or `task`s). Discovery is unrestricted.
+- `src/sessions/`: read-only swarm & transcript intelligence.
+  - `discover.ts`: role-scoped live peer roster & workstream tree.
+  - `search.ts`: multi-term/`"phrase"`/`OR` query planner, 503 resilience, and faceted ranking with `canMessage`.
+  - `transcript.ts`: anchored `read_session`, dynamic page-order detection, cursor paging, and transcript formatting.
+- `src/messaging/`: active coordination.
+  - `envelope.ts`: self-contained `[swarm ...]` wake envelopes, sender attribution, and `DeliverySink`.
+  - `service.ts`: unified DM + board messaging orchestration (failed 1:1 DMs throw loudly).
+  - `board-store.ts`: zero-hosting Context Spaces CAS `BoardStore`, `MemoryBoardStore`, and subscriber resolution.
+- `src/mcp/`: MCP protocol surface (`server.ts`, `schemas.ts`, and one file per tool group in `tools/`). Keep each tool's registration, Zod schema, annotations, and agent-facing description together in `src/mcp/tools/`.
+- `src/index.ts`: stdio entrypoint wiring `loadConfigFromEnv` to `createSwarmMcpServer`.
+- `src/test/`: shared `FakeFactoryGateway` fixture and per-layer Vitest suites (excluded from `dist/` via `tsconfig.json`).
 
 Run `npm run typecheck`, `npm run build`, and `npm test` before shipping code.
 Keep `FACTORY_API_KEY`, local MCP configs, and `.agents/` ledgers out of the repository.

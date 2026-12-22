@@ -173,6 +173,18 @@ Thread starters (`expect_reply: true`) and thread replies auto-subscribe partici
 
 ![How swarm-mcp runs with zero hosted infrastructure: one local stdio process per Droid session reading unforgeable _meta.assemblySessionId, routing discovery, scoped DMs, and optional Context Spaces CAS boards through SdkFactoryGateway over @factory/droid-sdk 0.12.0 directly to Factory Cloud](assets/architecture.png)
 
+### Project Layout
+
+```text
+src/
+├── index.ts                     # Stdio entrypoint
+├── core/                        # Canonical types, @factory/droid-sdk gateway, identity & policy
+├── sessions/                    # Read-only discover, faceted search & anchored transcript reader
+├── messaging/                   # [swarm ...] wake envelopes, DM/board service & Context Spaces CAS store
+├── mcp/                         # McpServer factory, shared Zod schemas & per-tool modules (tools/*.ts)
+└── test/                        # FakeFactoryGateway fixture & per-layer Vitest suites
+```
+
 ---
 
 ## Environment Variables

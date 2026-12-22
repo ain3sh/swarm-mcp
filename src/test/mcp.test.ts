@@ -2,10 +2,10 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { describe, expect, it } from 'vitest';
 
-import { MemoryBoardStore } from './board.js';
-import { createSwarmMcpServer } from './server.js';
-import { buildStandardFixture, IDS } from './test-helpers.js';
-import { workstreamChannelId } from './types.js';
+import { workstreamChannelId } from '../core/types.js';
+import { createSwarmMcpServer } from '../mcp/server.js';
+import { MemoryBoardStore } from '../messaging/board-store.js';
+import { buildStandardFixture, IDS } from './fixture.js';
 
 async function connectTestClient(enableBoards: boolean) {
   const gw = buildStandardFixture();

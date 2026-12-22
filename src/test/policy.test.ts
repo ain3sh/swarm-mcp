@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { classifySession } from './identity.js';
-import { authorize } from './policy.js';
-import { buildStandardFixture, IDS } from './test-helpers.js';
-import type { SessionIdentity, SwarmPolicyConfig } from './types.js';
+import { classifySession } from '../core/identity.js';
+import { authorize } from '../core/policy.js';
+import type { SessionIdentity, SwarmPolicyConfig } from '../core/types.js';
+import { buildStandardFixture, IDS } from './fixture.js';
 
 const DEFAULT_CFG: SwarmPolicyConfig = { enableBoards: false };
 const BOARDS_CFG: SwarmPolicyConfig = { enableBoards: true };

@@ -3,7 +3,7 @@ import type {
   RawChildSession,
   RawSession,
   RawSessionTag,
-} from './factory-client.js';
+} from './gateway.js';
 import type { SessionIdentity, SessionKind } from './types.js';
 
 const MISSION_V2_TAG = 'mission-v2';

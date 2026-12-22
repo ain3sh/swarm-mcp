@@ -1,6 +1,6 @@
-import type { FactoryGateway, RawChildSession, RawHomeWorkstream } from './factory-client.js';
-import { classifyChildSession, classifySession, type IdentityResolver } from './identity.js';
-import { authorize } from './policy.js';
+import type { FactoryGateway, RawChildSession, RawHomeWorkstream } from '../core/gateway.js';
+import { classifyChildSession, classifySession, type IdentityResolver } from '../core/identity.js';
+import { authorize } from '../core/policy.js';
 import {
   compactArtifacts,
   formatIsoTimestamp,
@@ -12,7 +12,7 @@ import {
   type SessionKind,
   type SessionStatus,
   type SwarmPolicyConfig,
-} from './types.js';
+} from '../core/types.js';
 
 export type DiscoverScope = 'auto' | 'workstream' | 'workstreams' | 'all';
 

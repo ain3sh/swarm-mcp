@@ -1,9 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
-import { resolveEffectiveSubscribers, type BoardStore } from './board.js';
-import type { DeliverySink } from './delivery.js';
-import type { IdentityResolver } from './identity.js';
-import { authorize } from './policy.js';
+import type { IdentityResolver } from '../core/identity.js';
+import { authorize } from '../core/policy.js';
 import {
   formatIsoTimestamp,
   isUuid,
@@ -19,7 +17,9 @@ import {
   type SessionStatus,
   type Subscription,
   type SwarmPolicyConfig,
-} from './types.js';
+} from '../core/types.js';
+import { resolveEffectiveSubscribers, type BoardStore } from './board-store.js';
+import type { DeliverySink } from './envelope.js';
 
 export interface SendMessageInput {
   callerId: string;

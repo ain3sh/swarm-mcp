@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 
-import { createSwarmMcpServer } from './server.js';
-import { loadConfigFromEnv } from './types.js';
+import { loadConfigFromEnv } from './core/types.js';
+import { createSwarmMcpServer } from './mcp/server.js';
 
 async function main(): Promise<void> {
   const config = loadConfigFromEnv(process.env);

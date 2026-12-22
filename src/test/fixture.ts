@@ -12,7 +12,7 @@ import type {
   RawMessage,
   RawSearchSessionResult,
   RawSession,
-} from './factory-client.js';
+} from '../core/gateway.js';
 
 export const IDS = {
   wsA: '11111111-1111-4111-8111-111111111111',

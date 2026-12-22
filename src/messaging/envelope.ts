@@ -1,5 +1,5 @@
-import type { FactoryGateway, PostMessageParams } from './factory-client.js';
-import { formatIsoTimestamp, type ChannelId, type DeliveryReceipt, type SessionIdentity } from './types.js';
+import type { FactoryGateway, PostMessageParams } from '../core/gateway.js';
+import { formatIsoTimestamp, type ChannelId, type DeliveryReceipt, type SessionIdentity } from '../core/types.js';
 
 export interface DeliverInput {
   messageId: string;

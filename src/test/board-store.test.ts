@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
+import { topicChannelId, workstreamChannelId } from '../core/types.js';
 import {
   ContextSpaceBoardStore,
   MemoryBoardStore,
   resolveEffectiveSubscribers,
   type BoardStore,
-} from './board.js';
-import { FakeFactoryGateway, IDS } from './test-helpers.js';
-import { topicChannelId, workstreamChannelId } from './types.js';
+} from '../messaging/board-store.js';
+import { FakeFactoryGateway, IDS } from './fixture.js';
 
 function runBoardStoreSuite(name: string, makeStore: () => { store: BoardStore; gw?: FakeFactoryGateway }) {
   describe(name, () => {
