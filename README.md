@@ -9,6 +9,14 @@
 
 Works identically across Droid CLI, Desktop, Web, Environments, and Cloud Computers using only [`@factory/droid-sdk`](https://www.npmjs.com/package/@factory/droid-sdk) (`/api/v0/` + Factory Context Spaces).
 
+<p align="center">
+  <img src="assets/swarm-showcase.gif" alt="Live swarm-mcp walkthrough: discover locates sdk-in-script in 1.0s, send_message trips the drivenDirectly human-steering guard, force: true delivers with a [swarm ...] envelope, and intra-workstream siblings exchange messages while task subagents stay isolated" width="100%" />
+</p>
+
+<p align="center">
+  <sub><code>discover</code> → <code>drivenDirectly</code> human-steering guard → <code>force: true</code> delivery → intra-workstream sibling handoff &amp; <code>task</code> isolation · <a href="assets/swarm-showcase.mp4">30fps MP4</a></sub>
+</p>
+
 ---
 
 ## Why `swarm-mcp`?
@@ -62,7 +70,7 @@ npm start
 
 ## Messaging & Discovery Rules
 
-Four session kinds, one table:
+![Messaging topology and DeliverySink.deliver() guard flow: 4 roles with strict workstream boundaries, blocked foreign SpawnAgent piercing, isolated task subagents, unrestricted discovery with canMessage flags, and automatic skipped_driven_directly protection when a human is typing](assets/policy-matrix.png)
 
 | Caller (`kind`) | Discovery (`discover` / `search_sessions` / `read_session`) | Direct Messaging (`send_message`) | Message Boards (`SWARM_BOARDS=1`) |
 | --- | --- | --- | --- |
@@ -70,9 +78,6 @@ Four session kinds, one table:
 | **`agent`** *(SpawnAgent child)* | Unrestricted | Own workstream orchestrator + non-archived sibling `SpawnAgent`s | Own `ws:<workstreamId>` |
 | **`orchestrator`** *(Workstream lead)* | Unrestricted | Own non-archived `SpawnAgent`s + any workstream orchestrator + any regular session *(never foreign `SpawnAgent`s or `task`s)* | Own `ws:<workstreamId>` + any `ch:<slug>` |
 | **`session`** *(Plain regular session)* | Unrestricted | Any workstream orchestrator + any regular session *(never `SpawnAgent` children or `task`s)* | Any `ch:<slug>` |
-
-- Every peer returned by `discover` includes `canMessage: boolean` computed from the exact `authorize()` policy.
-- **Human-steering guard (`drivenDirectly`)**: When sending across workstreams or to a standalone session whose latest user message came directly from a human (no agent `sender`), delivery returns `skipped_driven_directly` unless `force: true` is explicitly passed.
 
 ---
 
@@ -182,23 +187,7 @@ Thread starters (`expect_reply: true`) and thread replies auto-subscribe partici
 
 ## Architecture
 
-```text
-Droid (CLI / Desktop / Web / Cloud Computer)
-  │  MCP stdio + unforgeable _meta.assemblySessionId
-  ▼
-swarm-mcp
-  ├── src/identity.ts        classify mission-v2 tags + parent_session_id -> task|agent|orchestrator|session
-  ├── src/policy.ts          pure authorize(caller, action, target, config)
-  ├── src/discovery.ts       unrestricted roster + workstream_id tree drill-down
-  ├── src/search.ts          query planner + parallel title/transcript search + anchored read_session
-  ├── src/delivery.ts        [swarm ...] envelope + drivenDirectly guard + Idempotency-Key
-  ├── src/board.ts           ContextSpaceBoardStore (strict CAS on expectedVersion, 409 retry)
-  ├── src/messaging.ts       unified DM (dm:a:b) + board/thread (ws:id, ch:slug) service
-  └── src/factory-client.ts  single FactoryGateway boundary over @factory/droid-sdk
-        │
-        ├──▶ Factory Cloud /api/v0/*          (sessions, workstreams, messages, search)
-        └──▶ Factory Context Spaces API       (ws:* in workstream Space, ch:* in org Space)
-```
+![How swarm-mcp runs with zero hosted infrastructure: one local stdio process per Droid session reading unforgeable _meta.assemblySessionId, routing discovery, scoped DMs, and optional Context Spaces CAS boards through SdkFactoryGateway over @factory/droid-sdk 0.12.0 directly to Factory Cloud](assets/architecture.png)
 
 ---
 
