@@ -1,7 +1,8 @@
-import type {
-  FactoryGateway,
-  RawSearchHit,
-  RawSession,
+import {
+  FactoryApiError,
+  type FactoryGateway,
+  type RawSearchHit,
+  type RawSession,
 } from '../core/gateway.js';
 import { classifySession, type IdentityResolver } from '../core/identity.js';
 import { authorize } from '../core/policy.js';
@@ -74,11 +75,7 @@ const MAX_SUB_QUERIES = 3;
 const TIMEOUT_FALLBACK_WINDOW_MS = 24 * 3_600_000;
 
 function isSearchTimeoutError(err: unknown): boolean {
-  if (typeof err === 'object' && err !== null && 'status' in err && (err as { status: unknown }).status === 503) {
-    return true;
-  }
-  const msg = err instanceof Error ? err.message : String(err);
-  return /\b503\b|did not finish in its time|timeout/i.test(msg);
+  return err instanceof FactoryApiError && err.status === 503;
 }
 
 /**

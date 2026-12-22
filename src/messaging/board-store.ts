@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import type { FactoryGateway } from '../core/gateway.js';
+import { FactoryApiError, type FactoryGateway } from '../core/gateway.js';
 import {
   parseChannelId,
   type BoardMessage,
@@ -273,12 +273,7 @@ function logDocPath(channelId: ChannelId): string {
 }
 
 function isConflictError(err: unknown): boolean {
-  if (typeof err !== 'object' || err === null) return false;
-  if ('status' in err && (err as { status: unknown }).status === 409) return true;
-  if ('message' in err && typeof (err as { message: unknown }).message === 'string') {
-    return /\b409\b|conflict|version/i.test((err as { message: string }).message);
-  }
-  return false;
+  return err instanceof FactoryApiError && err.status === 409;
 }
 
 function parseJsonlMessages(body: string): BoardMessage[] {

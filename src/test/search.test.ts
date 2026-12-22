@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { FactoryApiError } from '../core/gateway.js';
 import { IdentityResolver } from '../core/identity.js';
 import { parseTimestamp, planSearchQuery, SwarmSearchService } from '../sessions/search.js';
 import { buildStandardFixture, IDS } from './fixture.js';
@@ -79,9 +80,7 @@ describe('SwarmSearchService (query planner, faceted ranking & 503 resilience)',
   it('degrades gracefully when backend /api/v0/sessions/search returns 503 timeout, still returning fast title/workstream hits', async () => {
     const gw = buildStandardFixture();
     gw.searchSessions = async () => {
-      const err = new Error('Factory API searchSessions failed (503): The search did not finish in its time.');
-      (err as Error & { status: number }).status = 503;
-      throw err;
+      throw new FactoryApiError('searchSessions', 503, { detail: 'The search did not finish in its time.' });
     };
 
     const svc = new SwarmSearchService(gw, new IdentityResolver(gw));

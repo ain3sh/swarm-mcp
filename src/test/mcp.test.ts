@@ -2,6 +2,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { describe, expect, it } from 'vitest';
 
+import { FactoryApiError } from '../core/gateway.js';
 import { workstreamChannelId } from '../core/types.js';
 import { createSwarmMcpServer } from '../mcp/server.js';
 import { MemoryBoardStore } from '../messaging/board-store.js';
@@ -195,7 +196,7 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
 
       // Failed 1:1 DM returns isError: true over MCP
       gw.postMessage = async () => {
-        throw new Error('Factory API postMessage failed (503): unavailable');
+        throw new FactoryApiError('postMessage', 503, { detail: 'Service unavailable.' });
       };
       const failedDm = await callWithCaller(
         client,
