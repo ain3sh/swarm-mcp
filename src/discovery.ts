@@ -347,25 +347,25 @@ export class SwarmDiscoveryService {
       (scope === 'auto' && caller.kind !== 'agent') ||
       (scope === 'auto' && Boolean(input.query?.trim()));
 
-    if (wantWorkstreams) {
-      const workstreams = await this.collectWorkstreams(caller, callerWsId, includeArchived);
-      for (const ws of workstreams) addPeer(ws);
-    }
-
-    // 3. Plain standalone sessions.
     const wantPlain =
       scope === 'running' ||
       scope === 'all' ||
       (scope === 'auto' && (caller.kind === 'orchestrator' || caller.kind === 'session'));
 
-    if (wantPlain) {
-      const runningOnly = scope === 'running' || (scope === 'auto' && !input.query?.trim());
-      const plains = await this.collectPlainSessions(caller, new Set(byId.keys()), {
-        runningOnly,
-        includeArchived,
-      });
-      for (const p of plains) addPeer(p);
-    }
+    const runningOnly = scope === 'running' || (scope === 'auto' && !input.query?.trim());
+    const [workstreams, plains] = await Promise.all([
+      wantWorkstreams
+        ? this.collectWorkstreams(caller, callerWsId, includeArchived)
+        : Promise.resolve([]),
+      wantPlain
+        ? this.collectPlainSessions(caller, new Set(byId.keys()), {
+            runningOnly,
+            includeArchived,
+          })
+        : Promise.resolve([]),
+    ]);
+    for (const ws of workstreams) addPeer(ws);
+    for (const p of plains) addPeer(p);
     }
 
     let entries = [...byId.values()];
