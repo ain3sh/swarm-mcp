@@ -25,13 +25,18 @@ Add to `~/.factory/mcp.json` (or your Droid Environment / Computer MCP config):
 {
   "mcpServers": {
     "swarm": {
-      "command": "node",
-      "args": ["/home/ain3sh/projects/swarm-mcp/dist/index.js"],
+      "args": ["-y", "github:ain3sh/swarm-mcp"],
+      "command": "npx",
+      "connectTimeout": 60000,
+      "disabled": false,
       "env": {
-        "FACTORY_API_KEY": "${FACTORY_API_KEY}",
-        "SWARM_BOARDS": "0",
-        "SWARM_ALLOW_RUNNING_SESSIONS": "0"
-      }
+        "FACTORY_API_KEY": "fk-...",
+        "SWARM_ALLOW_RUNNING_SESSIONS": "0",
+        "SWARM_BOARDS": "0"
+      },
+      "source": "https://github.com/ain3sh/swarm-mcp",
+      "timeout": 125000,
+      "type": "stdio"
     }
   }
 }

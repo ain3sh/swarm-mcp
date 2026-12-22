@@ -3,11 +3,21 @@
   "version": "0.1.0",
   "description": "Cloud-native MCP server over @factory/droid-sdk for scoped agent messaging, message boards (channels/threads/pub-sub), discovery, and rewritten session search",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ain3sh/swarm-mcp.git"
+  },
   "main": "./dist/index.js",
   "bin": {
-    "swarm-mcp": "./dist/index.js"
+    "swarm-mcp": "bin/swarm-mcp.mjs"
   },
+  "files": [
+    "bin",
+    "src",
+    "README.md"
+  ],
   "scripts": {
+    "start": "node bin/swarm-mcp.mjs",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -16,11 +26,11 @@
   "dependencies": {
     "@factory/droid-sdk": "^0.12.0",
     "@modelcontextprotocol/sdk": "^1.12.0",
+    "tsx": "^4.19.0",
     "zod": "^3.24.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "tsx": "^4.19.0",
     "typescript": "^5.8.0",
     "vitest": "^3.1.0"
   }
