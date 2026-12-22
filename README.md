@@ -36,8 +36,7 @@ Add `swarm` to `~/.factory/mcp.json` (or your Droid Environment / Computer MCP c
       "connectTimeout": 60000,
       "disabled": false,
       "env": {
-        "FACTORY_API_KEY": "fk-...",
-        "SWARM_BOARDS": "0"
+        "FACTORY_API_KEY": "fk-..."
       },
       "source": "https://github.com/ain3sh/swarm-mcp",
       "timeout": 125000,
@@ -209,9 +208,6 @@ swarm-mcp
 | --- | --- | --- | --- |
 | `FACTORY_API_KEY` | Yes | — | Factory API key (`fk-...`) used by `@factory/droid-sdk`. |
 | `SWARM_BOARDS` | No | `0` | Set to `1` to enable `ws:*` / `ch:*` boards, threads, and pub/sub tools. |
-| `SWARM_BOARD_SPACE_NAME` | No | `swarm-boards` | Org Context Space name for cross-workstream `ch:*` channels (`ws:*` boards use the workstream's own Shared File Space when present). |
-| `FACTORY_API_BASE_URL` | No | Factory Cloud default | Override API base URL for dev/staging environments. |
-| `SWARM_SESSION_ID` | No | — | Fallback caller session UUID for non-Droid MCP clients that omit `_meta.assemblySessionId`. |
 
 ---
 

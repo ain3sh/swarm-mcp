@@ -255,6 +255,7 @@ interface PersistedChannelState {
   subscriptions: Subscription[];
 }
 
+const BOARD_SPACE_NAME = 'swarm-boards';
 const CHANNEL_PREFIX = 'swarm/channels/';
 const CAS_MAX_RETRIES = 6;
 
@@ -297,25 +298,22 @@ function parseJsonlMessages(body: string): BoardMessage[] {
 /**
  * Zero-hosting cloud BoardStore backed by Factory Context Spaces (@factory/droid-sdk).
  * - `ws:<workstreamId>` boards live in the workstream's own Shared File Space when available.
- * - `ch:<slug>` topic boards (and fallback) live in a shared org Context Space (`boardSpaceName`).
+ * - `ch:<slug>` topic boards (and fallback) live in a shared org Context Space (`swarm-boards`).
  * - Concurrent writes use strict optimistic CAS (`expectedVersion`) with bounded retries on 409.
  */
 export class ContextSpaceBoardStore implements BoardStore {
   private defaultSpaceIdPromise: Promise<string> | null = null;
 
-  constructor(
-    private readonly gateway: FactoryGateway,
-    private readonly boardSpaceName: string
-  ) {}
+  constructor(private readonly gateway: FactoryGateway) {}
 
   private async resolveDefaultSpaceId(): Promise<string> {
     if (!this.defaultSpaceIdPromise) {
       this.defaultSpaceIdPromise = (async () => {
         const spaces = await this.gateway.listContextSpaces();
-        const existing = spaces.find((s) => s.name === this.boardSpaceName);
+        const existing = spaces.find((s) => s.name === BOARD_SPACE_NAME);
         if (existing) return existing.id;
         const created = await this.gateway.createContextSpace(
-          this.boardSpaceName,
+          BOARD_SPACE_NAME,
           'organization'
         );
         return created.id;

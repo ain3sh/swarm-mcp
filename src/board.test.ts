@@ -106,14 +106,14 @@ runBoardStoreSuite('MemoryBoardStore', () => ({ store: new MemoryBoardStore() })
 runBoardStoreSuite('ContextSpaceBoardStore', () => {
   const gw = new FakeFactoryGateway();
   gw.spaces.set('space_ws_a', { id: 'space_ws_a', name: 'Workstream A Space' });
-  return { store: new ContextSpaceBoardStore(gw, 'swarm-boards'), gw };
+  return { store: new ContextSpaceBoardStore(gw), gw };
 });
 
 describe('ContextSpaceBoardStore specifics', () => {
   it('stores ws:* boards in workstream spaceIdHint and ch:* boards in org swarm-boards space', async () => {
     const gw = new FakeFactoryGateway();
     gw.spaces.set('space_ws_a', { id: 'space_ws_a', name: 'Workstream A Space' });
-    const store = new ContextSpaceBoardStore(gw, 'swarm-boards');
+    const store = new ContextSpaceBoardStore(gw);
 
     await store.ensureChannel(workstreamChannelId(IDS.wsA), IDS.wsA, { spaceIdHint: 'space_ws_a' });
     await store.ensureChannel(topicChannelId('ops'), IDS.wsA);
@@ -129,7 +129,7 @@ describe('ContextSpaceBoardStore specifics', () => {
 
   it('retries cleanly on 409 CAS version conflicts', async () => {
     const gw = new FakeFactoryGateway();
-    const store = new ContextSpaceBoardStore(gw, 'swarm-boards');
+    const store = new ContextSpaceBoardStore(gw);
     const ch = topicChannelId('cas-test');
     await store.ensureChannel(ch, IDS.wsA);
 

@@ -192,11 +192,6 @@ export interface SwarmPolicyConfig {
 
 export interface SwarmConfig extends SwarmPolicyConfig {
   apiKey: string;
-  baseUrl?: string;
-  /** Name of the Factory Context Space used for org/cross-workstream message boards. */
-  boardSpaceName: string;
-  /** Optional fallback caller session ID when _meta.assemblySessionId is unavailable. */
-  fallbackSessionId?: string;
 }
 
 export function loadConfigFromEnv(env: NodeJS.ProcessEnv = process.env): SwarmConfig {
@@ -206,13 +201,8 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv = process.env): SwarmCo
       'FACTORY_API_KEY is required. Set it in your MCP server env or shell environment.'
     );
   }
-  const baseUrl = env.FACTORY_API_BASE_URL?.trim();
-  const fallbackSessionId = env.SWARM_SESSION_ID?.trim();
   return {
     apiKey,
-    ...(baseUrl ? { baseUrl } : {}),
     enableBoards: env.SWARM_BOARDS === '1' || env.SWARM_BOARDS === 'true',
-    boardSpaceName: env.SWARM_BOARD_SPACE_NAME?.trim() || 'swarm-boards',
-    ...(fallbackSessionId ? { fallbackSessionId } : {}),
   };
 }

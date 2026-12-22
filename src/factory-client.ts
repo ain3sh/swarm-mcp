@@ -280,21 +280,19 @@ function normalizeRawSession(raw: Record<string, unknown>): RawSession {
 export class SdkFactoryGateway implements FactoryGateway {
   private readonly client: ReturnType<typeof createFactoryClient>;
   private readonly apiKey: string;
-  private readonly baseUrl: string;
 
-  constructor(options: { apiKey: string; baseUrl?: string }) {
+  constructor(options: { apiKey: string }) {
     this.apiKey = options.apiKey;
-    this.baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
     this.client = createFactoryClient({
       apiKey: options.apiKey,
-      baseUrl: this.baseUrl,
+      baseUrl: DEFAULT_BASE_URL,
     });
   }
 
   private contextOpts(): { apiKey: string; baseUrl: string } {
     return {
       apiKey: this.apiKey,
-      baseUrl: this.baseUrl,
+      baseUrl: DEFAULT_BASE_URL,
     };
   }
 

@@ -13,7 +13,6 @@ async function connectTestClient(enableBoards: boolean) {
     config: {
       apiKey: 'fk-test',
       enableBoards,
-      boardSpaceName: 'swarm-boards',
     },
     gateway: gw,
     boardStore: new MemoryBoardStore(),

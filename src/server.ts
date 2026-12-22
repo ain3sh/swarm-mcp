@@ -97,19 +97,22 @@ const subscriptionSchema = z.object({
   updatedAt: z.number(),
 });
 
-function extractCallerSessionId(
-  extra: { _meta?: Record<string, unknown> } | undefined,
-  fallbackSessionId?: string
-): string {
+function extractOptionalCallerSessionId(
+  extra: { _meta?: Record<string, unknown> } | undefined
+): string | undefined {
   const meta = extra?._meta;
-  const fromMeta =
-    meta && typeof meta.assemblySessionId === 'string' && meta.assemblySessionId.trim()
-      ? meta.assemblySessionId.trim()
-      : undefined;
-  const resolved = fromMeta ?? fallbackSessionId?.trim();
+  return meta && typeof meta.assemblySessionId === 'string' && meta.assemblySessionId.trim()
+    ? meta.assemblySessionId.trim()
+    : undefined;
+}
+
+function extractCallerSessionId(
+  extra: { _meta?: Record<string, unknown> } | undefined
+): string {
+  const resolved = extractOptionalCallerSessionId(extra);
   if (!resolved) {
     throw new Error(
-      'Unable to identify calling session: MCP request did not include _meta.assemblySessionId and SWARM_SESSION_ID is not set.'
+      'Unable to identify calling session: MCP request did not include _meta.assemblySessionId.'
     );
   }
   return resolved;
@@ -148,14 +151,9 @@ function formatTranscriptText(out: ReadSessionOutput): string {
 
 export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntime {
   const { config } = deps;
-  const gateway =
-    deps.gateway ??
-    new SdkFactoryGateway({
-      apiKey: config.apiKey,
-      ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
-    });
+  const gateway = deps.gateway ?? new SdkFactoryGateway({ apiKey: config.apiKey });
   const identity = new IdentityResolver(gateway);
-  const boardStore = deps.boardStore ?? new ContextSpaceBoardStore(gateway, config.boardSpaceName);
+  const boardStore = deps.boardStore ?? new ContextSpaceBoardStore(gateway);
   const delivery = new DeliverySink(gateway, identity);
   const messaging = new SwarmMessagingService(gateway, identity, boardStore, delivery, config);
   const discovery = new SwarmDiscoveryService(gateway, identity, config);
@@ -222,10 +220,7 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
     },
     async (args, extra) => {
       try {
-        const callerId = extractCallerSessionId(
-          extra as { _meta?: Record<string, unknown> },
-          config.fallbackSessionId
-        );
+        const callerId = extractCallerSessionId(extra as { _meta?: Record<string, unknown> });
         const result = await discovery.discover({
           callerId,
           ...(args.scope !== undefined ? { scope: args.scope } : {}),
@@ -296,10 +291,7 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
     },
     async (args, extra) => {
       try {
-        const callerId = extractCallerSessionId(
-          extra as { _meta?: Record<string, unknown> },
-          config.fallbackSessionId
-        );
+        const callerId = extractCallerSessionId(extra as { _meta?: Record<string, unknown> });
         const result = await messaging.sendMessage({
           callerId,
           to: args.to,
@@ -364,10 +356,7 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
     },
     async (args, extra) => {
       try {
-        const callerId = extractCallerSessionId(
-          extra as { _meta?: Record<string, unknown> },
-          config.fallbackSessionId
-        );
+        const callerId = extractCallerSessionId(extra as { _meta?: Record<string, unknown> });
         const result = await messaging.readMessages({
           callerId,
           target: args.target,
@@ -447,10 +436,9 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
     },
     async (args, extra) => {
       try {
-        const meta = (extra as { _meta?: Record<string, unknown> } | undefined)?._meta;
-        const callerId =
-          (meta && typeof meta.assemblySessionId === 'string' && meta.assemblySessionId.trim()) ||
-          config.fallbackSessionId;
+        const callerId = extractOptionalCallerSessionId(
+          extra as { _meta?: Record<string, unknown> }
+        );
         const result = await search.searchSessions({
           ...(callerId ? { callerId } : {}),
           ...(args.query !== undefined ? { query: args.query } : {}),
@@ -590,10 +578,7 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
       },
       async (args, extra) => {
         try {
-          const callerId = extractCallerSessionId(
-            extra as { _meta?: Record<string, unknown> },
-            config.fallbackSessionId
-          );
+          const callerId = extractCallerSessionId(extra as { _meta?: Record<string, unknown> });
           const result = await messaging.subscribeChannel({
             callerId,
             channel: args.channel,
@@ -624,10 +609,7 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
       },
       async (args, extra) => {
         try {
-          const callerId = extractCallerSessionId(
-            extra as { _meta?: Record<string, unknown> },
-            config.fallbackSessionId
-          );
+          const callerId = extractCallerSessionId(extra as { _meta?: Record<string, unknown> });
           const removed = await messaging.unsubscribeChannel(callerId, args.channel, args.thread_id);
           return structuredResult({ channel: args.channel, removed });
         } catch (err) {
@@ -656,10 +638,7 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
       },
       async (_args, extra) => {
         try {
-          const callerId = extractCallerSessionId(
-            extra as { _meta?: Record<string, unknown> },
-            config.fallbackSessionId
-          );
+          const callerId = extractCallerSessionId(extra as { _meta?: Record<string, unknown> });
           const channels = await messaging.listChannels(callerId);
           return structuredResult({ channels });
         } catch (err) {
