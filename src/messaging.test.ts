@@ -68,7 +68,7 @@ describe('SwarmMessagingService', () => {
     const gw = buildStandardFixture();
     const identity = new IdentityResolver(gw);
     const boardStore = new MemoryBoardStore();
-    const delivery = new DeliverySink(gw, identity);
+    const delivery = new DeliverySink(gw);
     const cfg: SwarmPolicyConfig = {
       enableBoards: true,
       ...policyOverrides,
@@ -106,33 +106,20 @@ describe('SwarmMessagingService', () => {
     expect(history.messages[1]?.body).toBe('Wired frontend to /api/oauth/callback.');
   });
 
-  it('protects human-driven cross-workstream targets unless force=true, but allows same-workstream', async () => {
+  it('delivers cross-workstream and intra-workstream DMs directly in one hop', async () => {
     const { gw, svc } = setup();
     gw.addMessage(IDS.wsB, {
       id: 'human-1',
       role: 'user',
       content: [{ type: 'text', text: 'Hold off on Stripe deploy for a sec' }],
     });
-    gw.addMessage(IDS.wsA, {
-      id: 'human-2',
-      role: 'user',
-      content: [{ type: 'text', text: 'Status?' }],
-    });
 
-    const guarded = await svc.sendMessage({
+    const crossWs = await svc.sendMessage({
       callerId: IDS.wsA,
       to: IDS.wsB,
       body: 'Can we sync on webhook auth?',
     });
-    expect(guarded.deliveries[0]?.status).toBe('skipped_driven_directly');
-
-    const forced = await svc.sendMessage({
-      callerId: IDS.wsA,
-      to: IDS.wsB,
-      body: 'User asked me to coordinate webhook auth.',
-      force: true,
-    });
-    expect(forced.deliveries[0]?.status).toBe('delivered');
+    expect(crossWs.deliveries[0]?.status).toBe('delivered');
 
     const ownLead = await svc.sendMessage({
       callerId: IDS.agentA1,

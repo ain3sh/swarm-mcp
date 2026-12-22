@@ -1,5 +1,4 @@
 import type { FactoryGateway, PostMessageParams } from './factory-client.js';
-import type { IdentityResolver } from './identity.js';
 import type { ChannelId, DeliveryReceipt, SessionIdentity } from './types.js';
 
 export interface DeliverInput {
@@ -10,7 +9,6 @@ export interface DeliverInput {
   recipient: SessionIdentity;
   body: string;
   expectReply: boolean;
-  force?: boolean;
 }
 
 export interface ParsedSwarmEnvelope {
@@ -106,40 +104,11 @@ export function buildApiSender(
 }
 
 export class DeliverySink {
-  constructor(
-    private readonly gateway: FactoryGateway,
-    private readonly identity: IdentityResolver
-  ) {}
+  constructor(private readonly gateway: FactoryGateway) {}
 
   async deliver(input: DeliverInput): Promise<DeliveryReceipt> {
     const attemptedAt = Date.now();
     try {
-      // Protect sessions a human is actively steering unless caller explicitly forced delivery.
-      if (!input.force) {
-        const drivenDirectly = await this.identity
-          .isDrivenDirectly(input.recipient.sessionId)
-          .catch(() => false);
-        // Only apply the human-steering guard to cross-workstream / standalone targets;
-        // an agent reporting to its own orchestrator or own sibling is expected to wake it.
-        const isSameWorkstream =
-          input.sender.workstreamId !== undefined &&
-          (input.recipient.sessionId === input.sender.workstreamId ||
-            input.recipient.workstreamId === input.sender.workstreamId);
-        const isOwnOwner =
-          input.sender.kind === 'task' &&
-          input.sender.parentSessionId === input.recipient.sessionId;
-        if (drivenDirectly && !isSameWorkstream && !isOwnOwner) {
-          return {
-            messageId: input.messageId,
-            recipientId: input.recipient.sessionId,
-            status: 'skipped_driven_directly',
-            reason:
-              'Recipient is being driven directly by a human (latest user message has no agent sender). Pass force: true only if the user explicitly asked to message it.',
-            attemptedAt,
-          };
-        }
-      }
-
       const text = formatSwarmEnvelope({
         channelId: input.channelId,
         ...(input.threadId ? { threadId: input.threadId } : {}),

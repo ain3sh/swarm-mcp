@@ -173,17 +173,4 @@ export class IdentityResolver {
     return out;
   }
 
-  /**
-   * Matches Droid's ViewSession rule: a session is driven directly by a person
-   * when its latest user message carries no mission/agent `sender` attribution.
-   */
-  async isDrivenDirectly(sessionId: string): Promise<boolean> {
-    const page = await this.gateway.getMessages(sessionId, {
-      role: 'user',
-      limit: 1,
-    });
-    const latest = page.messages[0];
-    if (!latest) return false;
-    return latest.sender === undefined;
-  }
 }

@@ -49,13 +49,6 @@ const deliveryReceiptSchema = z.union([
   z.object({
     messageId: z.string(),
     recipientId: z.string(),
-    status: z.literal('skipped_driven_directly'),
-    reason: z.string(),
-    attemptedAt: z.number(),
-  }),
-  z.object({
-    messageId: z.string(),
-    recipientId: z.string(),
     status: z.literal('failed'),
     error: z.string(),
     attemptedAt: z.number(),
@@ -154,7 +147,7 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
   const gateway = deps.gateway ?? new SdkFactoryGateway({ apiKey: config.apiKey });
   const identity = new IdentityResolver(gateway);
   const boardStore = deps.boardStore ?? new ContextSpaceBoardStore(gateway);
-  const delivery = new DeliverySink(gateway, identity);
+  const delivery = new DeliverySink(gateway);
   const messaging = new SwarmMessagingService(gateway, identity, boardStore, delivery, config);
   const discovery = new SwarmDiscoveryService(gateway, identity, config);
   const search = new SwarmSearchService(gateway, identity);
@@ -267,10 +260,6 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
             .boolean()
             .optional()
             .describe('Default true. Set false for FYI/status updates.'),
-          force: z
-            .boolean()
-            .optional()
-            .describe('Override the human-steering guard ONLY when explicitly requested by the user.'),
           topic: z
             .string()
             .trim()
@@ -298,7 +287,6 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
           body: args.body,
           ...(args.thread_id !== undefined ? { threadId: args.thread_id } : {}),
           ...(args.expect_reply !== undefined ? { expectReply: args.expect_reply } : {}),
-          ...(args.force !== undefined ? { force: args.force } : {}),
           ...(args.topic !== undefined ? { topic: args.topic } : {}),
         });
         return structuredResult(result as unknown as Record<string, unknown>);

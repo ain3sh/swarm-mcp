@@ -162,13 +162,6 @@ export type DeliveryReceipt =
   | {
       messageId: string;
       recipientId: string;
-      status: 'skipped_driven_directly';
-      reason: string;
-      attemptedAt: number;
-    }
-  | {
-      messageId: string;
-      recipientId: string;
       status: 'failed';
       error: string;
       attemptedAt: number;

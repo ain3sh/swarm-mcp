@@ -10,11 +10,11 @@
 Works identically across Droid CLI, Desktop, Web, Environments, and Cloud Computers using only [`@factory/droid-sdk`](https://www.npmjs.com/package/@factory/droid-sdk) (`/api/v0/` + Factory Context Spaces).
 
 <p align="center">
-  <img src="assets/swarm-showcase.gif" alt="Live swarm-mcp walkthrough: discover locates sdk-in-script in 1.0s, send_message trips the drivenDirectly human-steering guard, force: true delivers with a [swarm ...] envelope, and intra-workstream siblings exchange messages while task subagents stay isolated" width="100%" />
+  <img src="assets/swarm-showcase.gif" alt="Live swarm-mcp walkthrough: discover locates sdk-in-script in 1.0s, send_message delivers directly in one hop with a [swarm ...] envelope, policy blocks piercing foreign SpawnAgents, and intra-workstream siblings exchange messages while task subagents stay isolated" width="100%" />
 </p>
 
 <p align="center">
-  <sub><code>discover</code> → <code>drivenDirectly</code> human-steering guard → <code>force: true</code> delivery → intra-workstream sibling handoff &amp; <code>task</code> isolation · <a href="assets/swarm-showcase.mp4">30fps MP4</a></sub>
+  <sub><code>discover</code> → 1-hop <code>send_message</code> delivery → foreign <code>SpawnAgent</code> policy wall → intra-workstream sibling handoff &amp; <code>task</code> isolation · <a href="assets/swarm-showcase.mp4">30fps MP4</a></sub>
 </p>
 
 ---
@@ -22,7 +22,7 @@ Works identically across Droid CLI, Desktop, Web, Environments, and Cloud Comput
 ## Why `swarm-mcp`?
 
 - **Unforgeable caller identity** — reads Droid's `_meta.assemblySessionId` on every MCP tool call so authorization never trusts self-reported IDs.
-- **Simple, principled messaging boundaries** — 4 session roles, zero ambiguity, plus a `drivenDirectly` human-steering guard so agents never hijack a session you are actively typing in.
+- **Simple, principled messaging boundaries** — 4 session roles, zero ambiguity, and 1-hop delivery with explicit `[swarm ...]` envelopes and sender attribution.
 - **Unrestricted discovery, fast & compact** — `discover` and `search_sessions` cap inline artifacts (PRs prioritized first) and degrade gracefully when full-text search hits backend `503` timeouts.
 - **Boards & pub/sub built in from day 1** — channels (`ws:*`, `ch:*`), depth-1 threads, `passive` vs `wake` subscriptions, and read cursors stored directly in Factory Context Spaces with strict optimistic CAS (`expectedVersion`). Off by default (`SWARM_BOARDS=0`) so v1 stays lean.
 - **Typed MCP outputs** — every tool uses strict input schemas and declares `outputSchema` + `structuredContent`, giving Droid's `Script` tool strongly typed return objects.
@@ -70,7 +70,7 @@ npm start
 
 ## Messaging & Discovery Rules
 
-![Messaging topology and DeliverySink.deliver() guard flow: 4 roles with strict workstream boundaries, blocked foreign SpawnAgent piercing, isolated task subagents, unrestricted discovery with canMessage flags, and automatic skipped_driven_directly protection when a human is typing](assets/policy-matrix.png)
+![Messaging topology and send_message delivery pipeline: 4 roles with strict workstream boundaries, blocked foreign SpawnAgent piercing, isolated task subagents, unrestricted discovery with canMessage flags, and 1-hop [swarm ...] delivery with Idempotency-Key](assets/policy-matrix.png)
 
 | Caller (`kind`) | Discovery (`discover` / `search_sessions` / `read_session`) | Direct Messaging (`send_message`) | Message Boards (`SWARM_BOARDS=1`) |
 | --- | --- | --- | --- |
@@ -104,7 +104,7 @@ List active workstreams, sibling agents, and running sessions — or drill into 
 discover({ query: "sdk-in-script" })
 
 // Inspect a workstream's orchestrator + all non-archived SpawnAgents
-discover({ workstream_id: "771b39ed-981d-4653-b0a9-e13f4a8be836" })
+discover({ workstream_id: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d" })
 
 // List only running peers across all scopes
 discover({ scope: "all", status: "running" })
@@ -115,18 +115,11 @@ discover({ scope: "all", status: "running" })
 Send a scoped 1:1 DM or post/reply to a board channel (`ws:<workstreamId>`, `ch:<slug>`).
 
 ```js
-// DM a workstream orchestrator or sibling SpawnAgent
+// DM a workstream orchestrator, standalone session, or sibling SpawnAgent
 send_message({
-  to: "771b39ed-981d-4653-b0a9-e13f4a8be836",
-  body: "Contract PR #48096 is merged — safe to rebase.",
+  to: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+  body: "Contract PR #142 is merged — safe to rebase.",
   expect_reply: false
-})
-
-// Override human-steering guard ONLY when explicitly asked by the user
-send_message({
-  to: "771b39ed-981d-4653-b0a9-e13f4a8be836",
-  body: "User asked me to sync on the deploy order.",
-  force: true
 })
 ```
 
@@ -135,8 +128,8 @@ send_message({
 Read a 1:1 DM exchange from cloud transcripts, or pull unread messages from a board channel/thread (advancing your read cursor).
 
 ```js
-read_messages({ target: "771b39ed-981d-4653-b0a9-e13f4a8be836", limit: 20 })
-read_messages({ target: "ws:771b39ed-981d-4653-b0a9-e13f4a8be836" })
+read_messages({ target: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", limit: 20 })
+read_messages({ target: "ws:a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d" })
 ```
 
 ### `search_sessions`
@@ -163,14 +156,14 @@ Jump straight to a hit's `messageId` with surrounding context, or read `head`/`t
 ```js
 // Jump directly to a search_sessions hit
 read_session({
-  session_id: "771b39ed-981d-4653-b0a9-e13f4a8be836",
+  session_id: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
   around_message_id: "msg_abc123",
   before: 5,
   after: 10
 })
 
 // Tail the latest 15 turns
-read_session({ session_id: "771b39ed-981d-4653-b0a9-e13f4a8be836", from: "tail", limit: 15 })
+read_session({ session_id: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", from: "tail", limit: 15 })
 ```
 
 ### Message Boards & Pub/Sub (`SWARM_BOARDS=1`)

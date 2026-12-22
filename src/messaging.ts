@@ -26,7 +26,6 @@ export interface SendMessageInput {
   body: string;
   threadId?: string;
   expectReply?: boolean;
-  force?: boolean;
   topic?: string;
 }
 
@@ -126,7 +125,6 @@ export class SwarmMessagingService {
         recipient: peer,
         body: input.body,
         expectReply,
-        ...(input.force !== undefined ? { force: input.force } : {}),
       });
       return {
         messageId,
@@ -218,8 +216,7 @@ export class SwarmMessagingService {
             recipient,
             body: stored.body,
             expectReply,
-            ...(input.force !== undefined ? { force: input.force } : {}),
-          });
+              });
         })
       )
     ).filter((r): r is DeliveryReceipt => r !== null);
