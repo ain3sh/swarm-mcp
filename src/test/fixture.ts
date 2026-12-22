@@ -1,17 +1,18 @@
 import { randomUUID } from 'node:crypto';
 
-import type {
-  ContextDoc,
-  ContextDocMeta,
-  ContextSpaceInfo,
-  FactoryGateway,
-  PostMessageOutput,
-  PostMessageParams,
-  RawChildSession,
-  RawHomeWorkstream,
-  RawMessage,
-  RawSearchSessionResult,
-  RawSession,
+import {
+  FactoryApiError,
+  type ContextDoc,
+  type ContextDocMeta,
+  type ContextSpaceInfo,
+  type FactoryGateway,
+  type PostMessageOutput,
+  type PostMessageParams,
+  type RawChildSession,
+  type RawHomeWorkstream,
+  type RawMessage,
+  type RawSearchSessionResult,
+  type RawSession,
 } from '../core/gateway.js';
 
 export const IDS = {
@@ -363,9 +364,7 @@ export class FakeFactoryGateway implements FactoryGateway {
   ): Promise<ContextDocMeta> {
     const key = `${spaceId}::${docPath}`;
     if (this.docs.has(key)) {
-      const err = new Error('Document already exists (409 conflict)');
-      (err as Error & { status: number }).status = 409;
-      throw err;
+      throw new FactoryApiError('createContextDocument', 409, { detail: 'Document already exists.' });
     }
     const doc: StoredDoc = {
       id: `doc_${randomUUID().slice(0, 8)}`,
@@ -386,16 +385,12 @@ export class FakeFactoryGateway implements FactoryGateway {
   ): Promise<ContextDoc> {
     if (this.injectNextUpdateConflicts > 0) {
       this.injectNextUpdateConflicts -= 1;
-      const err = new Error('Version conflict (409)');
-      (err as Error & { status: number }).status = 409;
-      throw err;
+      throw new FactoryApiError('updateContextDocument', 409, { detail: 'Version conflict.' });
     }
     for (const [key, doc] of this.docs.entries()) {
       if (doc.spaceId === spaceId && doc.id === documentId) {
         if (doc.version !== expectedVersion) {
-          const err = new Error('Version mismatch (409 conflict)');
-          (err as Error & { status: number }).status = 409;
-          throw err;
+          throw new FactoryApiError('updateContextDocument', 409, { detail: 'Version mismatch.' });
         }
         const updated: StoredDoc = {
           ...doc,

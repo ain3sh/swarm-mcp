@@ -1,4 +1,5 @@
 import {
+  ContextApiError,
   createContextDocument,
   createContextSpace,
   getContextDocumentByPath,
@@ -19,6 +20,7 @@ import {
   postMessage,
   searchSessions,
 } from '@factory/droid-sdk/api';
+import { z } from 'zod';
 
 import type { SessionArtifact, SessionStatus } from './types.js';
 
@@ -204,29 +206,57 @@ export interface FactoryGateway {
   ): Promise<ContextDoc>;
 }
 
-function formatApiError(op: string, error: unknown, status?: number): Error {
-  const body = typeof error === 'object' && error !== null ? (error as Record<string, unknown>) : {};
-  const detail =
-    'detail' in body
-      ? String(body.detail)
-      : 'message' in body
-        ? String(body.message)
-        : JSON.stringify(error);
-  const verdict = [status, typeof body.code === 'string' ? body.code : undefined]
-    .filter((part) => part !== undefined)
-    .join(' ');
-  const err = new Error(`Factory API ${op} failed${verdict ? ` (${verdict})` : ''}: ${detail}`);
-  if (status !== undefined) {
-    (err as Error & { status?: number }).status = status;
+const problemSchema = z.object({ detail: z.string(), code: z.string().optional() });
+
+type FactoryProblem = z.infer<typeof problemSchema>;
+
+/** Factory answered an SDK operation with an HTTP error. */
+export class FactoryApiError extends Error {
+  override readonly name = 'FactoryApiError';
+  readonly code: string | undefined;
+
+  constructor(
+    op: string,
+    readonly status: number,
+    problem: FactoryProblem
+  ) {
+    super(`Factory API ${op} failed (${problem.code ? `${status} ${problem.code}` : status}): ${problem.detail}`);
+    this.code = problem.code;
   }
-  return err;
 }
 
-function errorStatus(err: unknown): number | undefined {
-  if (typeof err === 'object' && err !== null && 'status' in err && typeof (err as { status: unknown }).status === 'number') {
-    return (err as { status: number }).status;
+type V0Result<T> = ({ data: T; error: undefined } | { data: undefined; error: {} }) & {
+  response?: Response;
+};
+
+/** Returns a v0 operation's body, or throws Factory's refusal as a FactoryApiError. */
+async function v0<T>(op: string, call: Promise<V0Result<T>>): Promise<T> {
+  const res = await call;
+  if (res.error === undefined) return res.data;
+  // No response means the request never reached Factory, so there is no verdict to type.
+  if (res.response === undefined) throw res.error;
+  const problem = problemSchema.safeParse(res.error);
+  throw new FactoryApiError(op, res.response.status, problem.data ?? { detail: JSON.stringify(res.error) });
+}
+
+/** Returns a Context Spaces operation's result, or throws Factory's refusal as a FactoryApiError. */
+async function context<T>(op: string, call: Promise<T>): Promise<T> {
+  try {
+    return await call;
+  } catch (err) {
+    if (!(err instanceof ContextApiError)) throw err;
+    throw new FactoryApiError(op, err.status, { detail: err.message, code: err.code });
   }
-  return undefined;
+}
+
+/** Resolves Factory's 404 for `call` as null. */
+async function orAbsent<T>(call: Promise<T>): Promise<T | null> {
+  try {
+    return await call;
+  } catch (err) {
+    if (err instanceof FactoryApiError && err.status === 404) return null;
+    throw err;
+  }
 }
 
 function normalizeArtifacts(raw: unknown): SessionArtifact[] {
@@ -285,12 +315,11 @@ export class SdkFactoryGateway implements FactoryGateway {
   private readonly client: ReturnType<typeof createFactoryClient>;
   private readonly apiKey: string;
 
-  constructor(options: { apiKey: string; fetch?: typeof fetch }) {
+  constructor(options: { apiKey: string }) {
     this.apiKey = options.apiKey;
     this.client = createFactoryClient({
       apiKey: options.apiKey,
       baseUrl: DEFAULT_BASE_URL,
-      ...(options.fetch ? { fetch: options.fetch } : {}),
     });
   }
 
@@ -302,15 +331,8 @@ export class SdkFactoryGateway implements FactoryGateway {
   }
 
   async getSession(sessionId: string): Promise<RawSession | null> {
-    const res = await getSession({
-      client: this.client,
-      path: { sessionId },
-    });
-    if (res.error !== undefined) {
-      if (res.response?.status === 404) return null;
-      throw formatApiError('getSession', res.error, res.response?.status);
-    }
-    return normalizeRawSession(res.data as unknown as Record<string, unknown>);
+    const data = await orAbsent(v0('getSession', getSession({ client: this.client, path: { sessionId } })));
+    return data === null ? null : normalizeRawSession(data as unknown as Record<string, unknown>);
   }
 
   async listSessions(params?: {
@@ -321,7 +343,7 @@ export class SdkFactoryGateway implements FactoryGateway {
     updatedAfter?: number;
     updatedBefore?: number;
   }): Promise<{ sessions: RawSession[]; nextCursor?: string; hasMore: boolean }> {
-    const res = await listSessions({
+    const res = await v0('listSessions', listSessions({
       client: this.client,
       query: {
         ...(params?.limit !== undefined ? { limit: params.limit } : {}),
@@ -335,11 +357,8 @@ export class SdkFactoryGateway implements FactoryGateway {
         ...(params?.updatedAfter !== undefined ? { updatedAfter: String(params.updatedAfter) } : {}),
         ...(params?.updatedBefore !== undefined ? { updatedBefore: String(params.updatedBefore) } : {}),
       },
-    });
-    if (res.error !== undefined) {
-      throw formatApiError('listSessions', res.error, res.response?.status);
-    }
-    const data = res.data as unknown as {
+    }));
+    const data = res as unknown as {
       sessions?: Record<string, unknown>[];
       pagination?: { hasMore?: boolean; nextCursor?: string | null };
     };
@@ -354,17 +373,14 @@ export class SdkFactoryGateway implements FactoryGateway {
     limit?: number;
     cursor?: string;
   }): Promise<{ sessions: RawSession[]; nextCursor?: string; hasMore: boolean }> {
-    const res = await listWorkstreams({
+    const res = await v0('listWorkstreams', listWorkstreams({
       client: this.client,
       query: {
         ...(params?.limit !== undefined ? { limit: params.limit } : {}),
         ...(params?.cursor !== undefined ? { cursor: params.cursor } : {}),
       },
-    });
-    if (res.error !== undefined) {
-      throw formatApiError('listWorkstreams', res.error, res.response?.status);
-    }
-    const data = res.data as unknown as {
+    }));
+    const data = res as unknown as {
       sessions?: Record<string, unknown>[];
       pagination?: { hasMore?: boolean; nextCursor?: string | null };
     };
@@ -379,17 +395,14 @@ export class SdkFactoryGateway implements FactoryGateway {
     limit?: number;
     cursor?: string;
   }): Promise<{ workstreams: RawHomeWorkstream[]; nextCursor?: string; hasMore: boolean }> {
-    const res = await listHomeWorkstreams({
+    const res = await v0('listHomeWorkstreams', listHomeWorkstreams({
       client: this.client,
       query: {
         ...(params?.limit !== undefined ? { limit: params.limit } : {}),
         ...(params?.cursor !== undefined ? { cursor: params.cursor } : {}),
       },
-    });
-    if (res.error !== undefined) {
-      throw formatApiError('listHomeWorkstreams', res.error, res.response?.status);
-    }
-    const data = res.data as unknown as {
+    }));
+    const data = res as unknown as {
       workstreams?: Array<Record<string, unknown>>;
       pagination?: { hasMore?: boolean; nextCursor?: string | null };
     };
@@ -439,7 +452,7 @@ export class SdkFactoryGateway implements FactoryGateway {
       includeArchived?: boolean;
     }
   ): Promise<RawChildSession[]> {
-    const res = await listChildSessions({
+    const res = await orAbsent(v0('listChildSessions', listChildSessions({
       client: this.client,
       path: { sessionId },
       query: {
@@ -453,13 +466,9 @@ export class SdkFactoryGateway implements FactoryGateway {
           ? { includeArchived: params.includeArchived }
           : {}),
       },
-    });
-    if (res.error !== undefined) {
-      if (res.response?.status === 404) return [];
-      throw formatApiError('listChildSessions', res.error, res.response?.status);
-    }
-    const data = res.data as unknown as { sessions?: Record<string, unknown>[] };
-    return (data.sessions ?? []).map((item) => ({
+    })));
+    const data = res as unknown as { sessions?: Record<string, unknown>[] } | null;
+    return (data?.sessions ?? []).map((item) => ({
       sessionId: String(item.sessionId),
       ...(typeof item.title === 'string' ? { title: item.title } : {}),
       status: (item.status as SessionStatus) ?? 'idle',
@@ -486,7 +495,7 @@ export class SdkFactoryGateway implements FactoryGateway {
     sessionId: string,
     params?: { limit?: number; cursor?: string; role?: 'user' | 'assistant' | 'tool' }
   ): Promise<{ messages: RawMessage[]; nextCursor?: string; hasMore: boolean }> {
-    const res = await getMessages({
+    const res = await v0('getMessages', getMessages({
       client: this.client,
       path: { sessionId },
       query: {
@@ -494,11 +503,8 @@ export class SdkFactoryGateway implements FactoryGateway {
         ...(params?.cursor !== undefined ? { cursor: params.cursor } : {}),
         ...(params?.role !== undefined ? { role: params.role } : {}),
       },
-    });
-    if (res.error !== undefined) {
-      throw formatApiError('getMessages', res.error, res.response?.status);
-    }
-    const data = res.data as unknown as {
+    }));
+    const data = res as unknown as {
       messages?: RawMessage[];
       pagination?: { hasMore?: boolean; nextCursor?: string | null };
     };
@@ -510,20 +516,16 @@ export class SdkFactoryGateway implements FactoryGateway {
   }
 
   async getMessage(sessionId: string, messageId: string): Promise<RawMessage | null> {
-    const res = await getMessage({
-      client: this.client,
-      path: { sessionId, messageId },
-    });
-    if (res.error !== undefined) {
-      if (res.response?.status === 404) return null;
-      throw formatApiError('getMessage', res.error, res.response?.status);
-    }
-    const data = res.data as unknown as { message?: RawMessage } | RawMessage;
+    const res = await orAbsent(
+      v0('getMessage', getMessage({ client: this.client, path: { sessionId, messageId } }))
+    );
+    if (res === null) return null;
+    const data = res as unknown as { message?: RawMessage } | RawMessage;
     return 'message' in data && data.message ? data.message : (data as RawMessage);
   }
 
   async postMessage(params: PostMessageParams): Promise<PostMessageOutput> {
-    const res = await postMessage({
+    const res = await v0('postMessage', postMessage({
       client: this.client,
       path: { sessionId: params.sessionId },
       headers: {
@@ -534,11 +536,8 @@ export class SdkFactoryGateway implements FactoryGateway {
         ...(params.computerId ? { computerId: params.computerId } : {}),
         ...(params.sender ? { sender: params.sender } : {}),
       },
-    });
-    if (res.error !== undefined) {
-      throw formatApiError('postMessage', res.error, res.response?.status);
-    }
-    const data = res.data as unknown as {
+    }));
+    const data = res as unknown as {
       messageId: string;
       status: SessionStatus;
       recipientDroidStatus?: SessionStatus;
@@ -556,7 +555,7 @@ export class SdkFactoryGateway implements FactoryGateway {
     updatedAfter?: number;
     updatedBefore?: number;
   }): Promise<{ sessions: RawSearchSessionResult[] }> {
-    const res = await searchSessions({
+    const res = await v0('searchSessions', searchSessions({
       client: this.client,
       body: {
         query: params.query,
@@ -564,11 +563,8 @@ export class SdkFactoryGateway implements FactoryGateway {
         ...(params.updatedAfter !== undefined ? { updatedAfter: params.updatedAfter } : {}),
         ...(params.updatedBefore !== undefined ? { updatedBefore: params.updatedBefore } : {}),
       },
-    });
-    if (res.error !== undefined) {
-      throw formatApiError('searchSessions', res.error, res.response?.status);
-    }
-    const data = res.data as unknown as { sessions?: RawSearchSessionResult[] };
+    }));
+    const data = res as unknown as { sessions?: RawSearchSessionResult[] };
     return { sessions: data.sessions ?? [] };
   }
 
@@ -576,11 +572,10 @@ export class SdkFactoryGateway implements FactoryGateway {
     const spaces: ContextSpaceInfo[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < 10; page++) {
-      const res = await listContextSpaces({
-        ...this.contextOpts(),
-        limit: 100,
-        ...(cursor ? { cursor } : {}),
-      });
+      const res = await context(
+        'listContextSpaces',
+        listContextSpaces({ ...this.contextOpts(), limit: 100, ...(cursor ? { cursor } : {}) })
+      );
       for (const item of res.items) {
         spaces.push({ id: item.id, name: item.name });
       }
@@ -594,11 +589,10 @@ export class SdkFactoryGateway implements FactoryGateway {
     name: string,
     accessScope: 'organization' | 'members'
   ): Promise<ContextSpaceInfo> {
-    const res = await createContextSpace({
-      ...this.contextOpts(),
-      name,
-      accessScope,
-    });
+    const res = await context(
+      'createContextSpace',
+      createContextSpace({ ...this.contextOpts(), name, accessScope })
+    );
     return { id: res.id, name: res.name };
   }
 
@@ -606,13 +600,16 @@ export class SdkFactoryGateway implements FactoryGateway {
     const docs: ContextDocMeta[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < 20; page++) {
-      const res = await listContextDocuments({
-        ...this.contextOpts(),
-        spaceId,
-        limit: 100,
-        ...(pathPrefix ? { pathPrefix } : {}),
-        ...(cursor ? { cursor } : {}),
-      });
+      const res = await context(
+        'listContextDocuments',
+        listContextDocuments({
+          ...this.contextOpts(),
+          spaceId,
+          limit: 100,
+          ...(pathPrefix ? { pathPrefix } : {}),
+          ...(cursor ? { cursor } : {}),
+        })
+      );
       for (const item of res.items) {
         docs.push({ id: item.id, path: item.path, version: item.version });
       }
@@ -623,17 +620,13 @@ export class SdkFactoryGateway implements FactoryGateway {
   }
 
   async getContextDocumentByPath(spaceId: string, docPath: string): Promise<ContextDoc | null> {
-    try {
-      const res = await getContextDocumentByPath({
-        ...this.contextOpts(),
-        spaceId,
-        path: docPath,
-      });
-      return { id: res.id, path: res.path, version: res.version, body: res.body };
-    } catch (err) {
-      if (errorStatus(err) === 404) return null;
-      throw err;
-    }
+    const res = await orAbsent(
+      context(
+        'getContextDocumentByPath',
+        getContextDocumentByPath({ ...this.contextOpts(), spaceId, path: docPath })
+      )
+    );
+    return res && { id: res.id, path: res.path, version: res.version, body: res.body };
   }
 
   async createContextDocument(
@@ -641,12 +634,10 @@ export class SdkFactoryGateway implements FactoryGateway {
     docPath: string,
     body: string
   ): Promise<ContextDocMeta> {
-    const res = await createContextDocument({
-      ...this.contextOpts(),
-      spaceId,
-      path: docPath,
-      body,
-    });
+    const res = await context(
+      'createContextDocument',
+      createContextDocument({ ...this.contextOpts(), spaceId, path: docPath, body })
+    );
     return { id: res.id, path: res.path, version: res.version };
   }
 
@@ -656,14 +647,17 @@ export class SdkFactoryGateway implements FactoryGateway {
     expectedVersion: string,
     body: string
   ): Promise<ContextDoc> {
-    const res = await updateContextDocument({
-      ...this.contextOpts(),
-      spaceId,
-      documentId,
-      expectedVersion,
-      body,
-      merge: 'strict',
-    });
+    const res = await context(
+      'updateContextDocument',
+      updateContextDocument({
+        ...this.contextOpts(),
+        spaceId,
+        documentId,
+        expectedVersion,
+        body,
+        merge: 'strict',
+      })
+    );
     return { id: res.id, path: res.path, version: res.version, body: res.body };
   }
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { FactoryApiError } from '../core/gateway.js';
 import { classifySession, IdentityResolver } from '../core/identity.js';
 import { workstreamChannelId, type SwarmPolicyConfig } from '../core/types.js';
 import { MemoryBoardStore } from '../messaging/board-store.js';
@@ -88,7 +89,10 @@ describe('SwarmMessagingService', () => {
   it('throws on failed 1:1 DM delivery instead of silently succeeding', async () => {
     const { gw, svc } = setup({ enableBoards: false });
     gw.postMessage = async () => {
-      throw new Error('Factory API postMessage failed (409): session_not_running');
+      throw new FactoryApiError('postMessage', 409, {
+        code: 'session_not_running',
+        detail: 'The session is not running.',
+      });
     };
     await expect(
       svc.sendMessage({

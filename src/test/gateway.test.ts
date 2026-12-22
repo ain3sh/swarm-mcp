@@ -1,30 +1,54 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { SdkFactoryGateway } from '../core/gateway.js';
+import { FactoryApiError, SdkFactoryGateway } from '../core/gateway.js';
 
 const SESSION_ID = '44444444-4444-4444-8444-444444444441';
 
-/** Answers every request with Factory's problem-details body for `status`. */
-function answering(status: number, body: Record<string, unknown>): typeof fetch {
-  return async () =>
-    new Response(JSON.stringify({ status, ...body }), {
-      status,
-      headers: { 'Content-Type': 'application/json' },
-    });
+/** Makes Factory answer every request with a problem-details body. */
+function factoryAnswers(status: number, problem: { title: string; detail: string; code?: string }): void {
+  vi.stubGlobal('fetch', async () =>
+    Response.json({ status, ...problem }, { status, headers: { 'Content-Type': 'application/problem+json' } })
+  );
 }
 
-describe('SdkFactoryGateway HTTP verdicts', () => {
-  it('carries the status, code, and detail of a refused post', async () => {
-    const gw = new SdkFactoryGateway({
-      apiKey: 'fk-test',
-      fetch: answering(403, {
-        title: 'Forbidden',
-        code: 'session_viewer_read_only',
-        detail: 'Viewers of this shared session can only read it.',
-      }),
+describe('SdkFactoryGateway refusals', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('throws a v0 refusal as a FactoryApiError carrying its status and code', async () => {
+    factoryAnswers(403, {
+      title: 'Forbidden',
+      code: 'session_viewer_read_only',
+      detail: 'Viewers of this shared session can only read it.',
     });
-    await expect(gw.postMessage({ sessionId: SESSION_ID, text: 'hi' })).rejects.toThrow(
-      'Factory API postMessage failed (403 session_viewer_read_only): Viewers of this shared session can only read it.'
-    );
+    const refusal = await new SdkFactoryGateway({ apiKey: 'fk-test' })
+      .postMessage({ sessionId: SESSION_ID, text: 'hi' })
+      .catch((err: unknown) => err);
+
+    expect(refusal).toBeInstanceOf(FactoryApiError);
+    expect(refusal).toMatchObject({
+      status: 403,
+      code: 'session_viewer_read_only',
+      message:
+        'Factory API postMessage failed (403 session_viewer_read_only): Viewers of this shared session can only read it.',
+    });
+  });
+
+  it('throws a Context Spaces refusal as a FactoryApiError carrying its status and code', async () => {
+    factoryAnswers(409, { title: 'Conflict', code: 'version_conflict', detail: 'The document changed.' });
+    const refusal = await new SdkFactoryGateway({ apiKey: 'fk-test' })
+      .updateContextDocument('space-1', 'doc-1', '1', 'body')
+      .catch((err: unknown) => err);
+
+    expect(refusal).toBeInstanceOf(FactoryApiError);
+    expect(refusal).toMatchObject({ status: 409, code: 'version_conflict' });
+  });
+
+  it('reads a missing context document as null', async () => {
+    factoryAnswers(404, { title: 'Not Found', detail: 'No document at that path.' });
+    await expect(
+      new SdkFactoryGateway({ apiKey: 'fk-test' }).getContextDocumentByPath('space-1', 'boards/x.jsonl')
+    ).resolves.toBeNull();
   });
 });
