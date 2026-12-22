@@ -1,5 +1,5 @@
 import type { FactoryGateway, PostMessageParams } from './factory-client.js';
-import type { ChannelId, DeliveryReceipt, SessionIdentity } from './types.js';
+import { formatIsoTimestamp, type ChannelId, type DeliveryReceipt, type SessionIdentity } from './types.js';
 
 export interface DeliverInput {
   messageId: string;
@@ -11,22 +11,28 @@ export interface DeliverInput {
 }
 
 /**
- * Formats a concise, unambiguous header so the recipient knows the exact sender
- * (and board channel/thread, if posted to a board) needed to reply via `send_message`.
+ * Formats a self-contained header so even a cold-woken recipient (whose deferred
+ * swarm tools are not yet loaded) knows how to reply via `send_message` and avoids
+ * dead-end plain-text replies or FYI ping-pong loops.
  */
 export function formatSwarmEnvelope(input: {
   channelId?: ChannelId;
   threadId?: string;
   senderId: string;
-  messageId: string;
+  messageId?: string;
   body: string;
 }): string {
-  const parts: string[] = [];
-  if (input.channelId) parts.push(`channel=${input.channelId}`);
-  if (input.threadId) parts.push(`thread=${input.threadId}`);
-  parts.push(`from=${input.senderId}`);
-  parts.push(`msg=${input.messageId}`);
-  return `[swarm ${parts.join(' ')}]\n${input.body}`;
+  if (input.channelId) {
+    const parts = [`channel=${input.channelId}`];
+    if (input.threadId) parts.push(`thread=${input.threadId}`);
+    parts.push(`from=${input.senderId}`);
+    if (input.messageId) parts.push(`msg=${input.messageId}`);
+    const replyTarget = input.threadId
+      ? `send_message(to="${input.channelId}", thread_id="${input.threadId}")`
+      : `send_message(to="${input.channelId}")`;
+    return `[swarm ${parts.join(' ')} — reply via swarm ${replyTarget} only if needed]\n${input.body}`;
+  }
+  return `[swarm from=${input.senderId} — reply via swarm send_message(to="${input.senderId}") only if needed; plain text here does not reach sender]\n${input.body}`;
 }
 
 function sanitizeTitle(title: string): string {
@@ -70,13 +76,12 @@ export class DeliverySink {
   constructor(private readonly gateway: FactoryGateway) {}
 
   async deliver(input: DeliverInput): Promise<DeliveryReceipt> {
-    const attemptedAt = Date.now();
+    const attemptedAt = formatIsoTimestamp(Date.now());
     try {
       const text = formatSwarmEnvelope({
-        ...(input.channelId ? { channelId: input.channelId } : {}),
+        ...(input.channelId ? { channelId: input.channelId, messageId: input.messageId } : {}),
         ...(input.threadId ? { threadId: input.threadId } : {}),
         senderId: input.sender.sessionId,
-        messageId: input.messageId,
         body: input.body,
       });
 

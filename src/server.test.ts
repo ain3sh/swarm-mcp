@@ -53,10 +53,31 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
       expect(byName.get('search_sessions')?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get('read_session')?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get('send_message')?.annotations?.readOnlyHint).toBe(false);
+      expect(client.getInstructions()).toContain('send_message');
+      expect(client.getInstructions()).toContain('plain assistant text');
+
       const sendProps = Object.keys(
         (byName.get('send_message')?.inputSchema as { properties?: Record<string, unknown> })?.properties ?? {}
       ).sort();
       expect(sendProps).toEqual(['body', 'to']);
+
+      // Default SWARM_BOARDS=0 schemas do not leak board fields or scope="running"
+      const sendOutProps = Object.keys(
+        (byName.get('send_message')?.outputSchema as { properties?: Record<string, unknown> })?.properties ?? {}
+      ).sort();
+      expect(sendOutProps).toEqual(['droidMessageId', 'recipientId', 'recipientKind', 'recipientStatus', 'recipientTitle']);
+
+      const discoverScopeEnum = (
+        byName.get('discover')?.inputSchema as { properties?: { scope?: { enum?: string[] } } }
+      )?.properties?.scope?.enum;
+      expect(discoverScopeEnum).toEqual(['auto', 'workstream', 'workstreams', 'all']);
+
+      const callerOutProps = Object.keys(
+        (byName.get('discover')?.outputSchema as { properties?: { caller?: { properties?: Record<string, unknown> } } })
+          ?.properties?.caller?.properties ?? {}
+      );
+      expect(callerOutProps).not.toContain('boardChannel');
+
       // Every tool declares structured outputSchema for typed Script clients
       for (const tool of listed.tools) {
         expect(tool.outputSchema).toBeDefined();
@@ -94,6 +115,15 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
         IDS.plainIdle
       );
       expect(plainToOrch.isError).toBeFalsy();
+      const dmData = plainToOrch.structuredContent as {
+        droidMessageId: string;
+        recipientId: string;
+        recipientTitle: string;
+        recipientKind: string;
+      };
+      expect(dmData.recipientId).toBe(IDS.wsB);
+      expect(dmData.recipientTitle).toBe('Billing Pipeline Workstream');
+      expect(dmData.recipientKind).toBe('orchestrator');
 
       const plainToAgent = await callWithCaller(
         client,
@@ -102,7 +132,7 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
         IDS.plainIdle
       );
       expect(plainToAgent.isError).toBe(true);
-      expect((plainToAgent.content as Array<{ text: string }>)[0]?.text).toContain('SpawnAgent');
+      expect((plainToAgent.content as Array<{ text: string }>)[0]?.text).toContain(`orchestrator (${IDS.wsB})`);
 
       // SpawnAgent discovers workstream siblings and can message sibling/orchestrator
       const agentDisc = await callWithCaller(client, 'discover', {}, IDS.agentA1);
@@ -114,12 +144,14 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
   });
 
   it('registers board tools when SWARM_BOARDS=1 and runs subscribe -> post -> read -> list -> unsubscribe', async () => {
-    const { client, close } = await connectTestClient(true);
+    const { client, gw, close } = await connectTestClient(true);
     try {
       const listed = await client.listTools();
       expect(listed.tools.map((t) => t.name)).toEqual(
         expect.arrayContaining(['read_messages', 'subscribe_channel', 'unsubscribe_channel', 'list_channels'])
       );
+      const readMessagesTool = listed.tools.find((t) => t.name === 'read_messages');
+      expect(readMessagesTool?.annotations?.readOnlyHint).toBe(false);
 
       const wsBoard = workstreamChannelId(IDS.wsA);
       const subRes = await callWithCaller(
@@ -160,6 +192,19 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
       );
       const unsubData = unsubRes.structuredContent as { removed: boolean };
       expect(unsubData.removed).toBe(true);
+
+      // Failed 1:1 DM returns isError: true over MCP
+      gw.postMessage = async () => {
+        throw new Error('Factory API postMessage failed (503): unavailable');
+      };
+      const failedDm = await callWithCaller(
+        client,
+        'send_message',
+        { to: IDS.agentA2, body: 'Should fail loudly' },
+        IDS.agentA1
+      );
+      expect(failedDm.isError).toBe(true);
+      expect((failedDm.content as Array<{ text: string }>)[0]?.text).toContain('Failed to deliver message');
     } finally {
       await close();
     }

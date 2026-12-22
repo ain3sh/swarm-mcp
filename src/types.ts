@@ -42,10 +42,26 @@ export type ParsedChannel =
   | { kind: 'ch'; id: `ch:${string}`; slug: string };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SESSION_URL_RE = /\/sessions\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[/?#]|$)/i;
 const TOPIC_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 export function isUuid(value: string): boolean {
   return UUID_RE.test(value);
+}
+
+/**
+ * Extracts a bare session UUID from either a UUID string or a Factory session URL
+ * (e.g. https://app.factory.ai/sessions/<uuid>). Returns the trimmed input unchanged otherwise.
+ */
+export function normalizeSessionId(raw: string): string {
+  const trimmed = raw.trim();
+  if (UUID_RE.test(trimmed)) return trimmed;
+  const match = SESSION_URL_RE.exec(trimmed);
+  return match ? match[1]! : trimmed;
+}
+
+export function formatIsoTimestamp(ms: number): string {
+  return Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : new Date(0).toISOString();
 }
 
 export function workstreamChannelId(workstreamId: string): `ws:${string}` {
@@ -139,14 +155,14 @@ export type DeliveryReceipt =
       status: 'delivered';
       droidMessageId: string;
       recipientStatus?: SessionStatus;
-      attemptedAt: number;
+      attemptedAt: string;
     }
   | {
       messageId: string;
       recipientId: string;
       status: 'failed';
       error: string;
-      attemptedAt: number;
+      attemptedAt: string;
     };
 
 export type PolicyAction = 'post' | 'read' | 'subscribe';

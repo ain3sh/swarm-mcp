@@ -258,9 +258,6 @@ export class FakeFactoryGateway implements FactoryGateway {
     if (params?.role) {
       list = list.filter((m) => m.role === params.role);
     }
-    if (params?.role === 'user' && params.limit === 1) {
-      return { messages: list.slice(-1), hasMore: list.length > 1 };
-    }
     const offset = params?.cursor ? Number(params.cursor) : 0;
     const limit = params?.limit ?? 50;
     const slice = list.slice(offset, offset + limit);

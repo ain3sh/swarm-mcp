@@ -8,7 +8,7 @@ import { SdkFactoryGateway, type FactoryGateway } from './factory-client.js';
 import { IdentityResolver } from './identity.js';
 import { SwarmMessagingService } from './messaging.js';
 import { SwarmSearchService, type ReadSessionOutput } from './search.js';
-import type { SwarmConfig } from './types.js';
+import { formatIsoTimestamp, type SwarmConfig } from './types.js';
 
 export interface SwarmServerDependencies {
   config: SwarmConfig;
@@ -44,14 +44,14 @@ const deliveryReceiptSchema = z.union([
     status: z.literal('delivered'),
     droidMessageId: z.string(),
     recipientStatus: sessionStatusSchema.optional(),
-    attemptedAt: z.number(),
+    attemptedAt: z.string(),
   }),
   z.object({
     messageId: z.string(),
     recipientId: z.string(),
     status: z.literal('failed'),
     error: z.string(),
-    attemptedAt: z.number(),
+    attemptedAt: z.string(),
   }),
 ]);
 
@@ -67,6 +67,7 @@ const discoveredPeerSchema = z.object({
     'sibling_agent',
     'own_agent',
     'workstream_orchestrator',
+    'foreign_agent',
     'running_session',
     'session',
   ]),
@@ -77,7 +78,7 @@ const discoveredPeerSchema = z.object({
   needsActionCount: z.number().optional(),
   artifacts: z.array(artifactSchema),
   artifactCount: z.number(),
-  updatedAt: z.number(),
+  updatedAt: z.string(),
 });
 
 const subscriptionSchema = z.object({
@@ -86,8 +87,24 @@ const subscriptionSchema = z.object({
   sessionId: z.string(),
   delivery: z.enum(['passive', 'wake']),
   cursorSeq: z.number(),
-  updatedAt: z.number(),
+  updatedAt: z.string(),
 });
+
+function buildServerInstructions(enableBoards: boolean): string {
+  const core = [
+    'Factory Cloud swarm coordination and session-intelligence server.',
+    '- Use `discover` to see live peer sessions/workstreams, previews, PR links, and `canMessage` flags right now.',
+    '- Use `send_message` for async one-way delivery (queued if recipient is running, wakes if idle; replies arrive later as `[swarm ...]` turns, never inline). To reply to a `[swarm ...]` message, call `send_message` — plain assistant text stays in your own transcript and never reaches the sender. Reply only when a response is actually needed.',
+    '- Use `search_sessions` for Factory Cloud multi-term / "phrase" / OR search and structured facets (`kind`, `status`, `workstream_id`, `has_pr`, `model`, `since`/`until`), including archived sessions by default and returning `canMessage` + `messageId` anchors (prefer over native regex `SearchSessions` when filtering by workstream, PR, kind, or status).',
+    '- Use `read_session` for Factory Cloud transcripts with `around_message_id` jump, `cursor` paging, `role` filter, `include_tool_inputs`, and lineage/artifact metadata. All session ID inputs accept either a UUID or a Factory session URL.',
+  ];
+  if (enableBoards) {
+    core.push(
+      '- Message boards are enabled (`ws:<workstreamId>` and `ch:<slug>`): use `subscribe_channel` (`passive` or `wake`), `read_messages` (advances cursor), `list_channels`, and `unsubscribe_channel`.'
+    );
+  }
+  return core.join('\n');
+}
 
 function extractOptionalCallerSessionId(
   extra: { _meta?: Record<string, unknown> } | undefined
@@ -129,6 +146,8 @@ function formatTranscriptText(out: ReadSessionOutput): string {
   const header = {
     ...out.session,
     totalFetched: out.totalFetched,
+    hasMore: out.hasMore,
+    ...(out.nextCursor ? { nextCursor: out.nextCursor } : {}),
     ...(out.note ? { note: out.note } : {}),
   };
   const body = out.messages
@@ -149,7 +168,7 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
   const delivery = new DeliverySink(gateway);
   const messaging = new SwarmMessagingService(identity, boardStore, delivery, config);
   const discovery = new SwarmDiscoveryService(gateway, identity, config);
-  const search = new SwarmSearchService(gateway, identity);
+  const search = new SwarmSearchService(gateway, identity, config);
 
   const server = new McpServer(
     {
@@ -160,28 +179,48 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
       capabilities: {
         tools: {},
       },
+      instructions: buildServerInstructions(config.enableBoards),
     }
   );
 
   // 1. discover
+  const discoverCallerSchema = config.enableBoards
+    ? z.object({
+        sessionId: z.string(),
+        kind: sessionKindSchema,
+        title: z.string(),
+        workstreamId: z.string().optional(),
+        boardChannel: z.string().optional(),
+      })
+    : z.object({
+        sessionId: z.string(),
+        kind: sessionKindSchema,
+        title: z.string(),
+        workstreamId: z.string().optional(),
+      });
+
   server.registerTool(
     'discover',
     {
-      title: 'Discover Sessions & Workstreams',
+      title: 'Discover Live Peers & Workstreams',
       description:
-        'List workstreams, sibling agents, and active sessions with status, previews, PR links, and `canMessage` flags. Pass a result `sessionId` to `send_message` or `read_session`.',
+        'List live workstreams, sibling agents, and active sessions with status, previews, PR links, and `canMessage` flags. Use `discover` to see who is reachable now (use `search_sessions` for transcript/historical search). Pass a result `sessionId` to `send_message` or `read_session`.',
       inputSchema: z
         .object({
           scope: z
-            .enum(['auto', 'workstream', 'workstreams', 'running', 'all'])
+            .enum(['auto', 'workstream', 'workstreams', 'all'])
             .optional()
-            .describe('Scope to browse; default "auto" tailored to your role.'),
+            .describe(
+              'Topology to browse: "auto" (role-tailored default; plain sessions default to running unless query/status is set), "workstream" (yours), "workstreams" (all orchestrators), or "all".'
+            ),
           workstream_id: z
             .string()
             .trim()
             .min(1)
             .optional()
-            .describe('Inspect a specific workstream UUID (orchestrator + non-archived SpawnAgents).'),
+            .describe(
+              'Inspect one specific workstream UUID or Factory session URL (orchestrator + non-archived SpawnAgents; overrides `scope`).'
+            ),
           query: z
             .string()
             .trim()
@@ -189,7 +228,9 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
             .max(500)
             .optional()
             .describe('Filter by title, preview, relationship, or artifact URL.'),
-          status: sessionStatusSchema.optional().describe('Filter by live status.'),
+          status: sessionStatusSchema
+            .optional()
+            .describe('Filter by live status ("idle", "pending", "running").'),
           include_archived: z
             .boolean()
             .optional()
@@ -198,13 +239,7 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
         })
         .strict(),
       outputSchema: z.object({
-        caller: z.object({
-          sessionId: z.string(),
-          kind: sessionKindSchema,
-          title: z.string(),
-          workstreamId: z.string().optional(),
-          boardChannel: z.string().optional(),
-        }),
+        caller: discoverCallerSchema,
         peers: z.array(discoveredPeerSchema),
         hint: z.string().optional(),
       }),
@@ -230,28 +265,20 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
   );
 
   // 2. send_message
-  const sendMessageOutputSchema = z.object({
-    messageId: z.string(),
-    channelId: z.string().optional(),
-    threadId: z.string().optional(),
-    seq: z.number().optional(),
-    deliveries: z.array(deliveryReceiptSchema),
-  });
-
   if (config.enableBoards) {
     server.registerTool(
       'send_message',
       {
         title: 'Send Swarm Message',
         description:
-          'Send a direct message to a session UUID or post to a board channel (`ws:<workstreamId>` or `ch:<slug>`). SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents).',
+          'Send an async one-way direct message to a session UUID/URL or post to a board channel (`ws:<workstreamId>` or `ch:<slug>`). Queues if the recipient is running, wakes if idle; replies arrive later as `[swarm ...]` turns, never inline. SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents). Task subagents cannot send messages.',
         inputSchema: z
           .object({
             to: z
               .string()
               .trim()
               .min(1)
-              .describe('Target session UUID, `ws:<workstreamId>`, or `ch:<slug>`.'),
+              .describe('Target session UUID/URL, `ws:<workstreamId>`, or `ch:<slug>`.'),
             body: z.string().min(1).max(32_000).describe('Message body.'),
             thread_id: z
               .string()
@@ -272,7 +299,18 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
               .describe('Board channels only: short topic description when creating a channel.'),
           })
           .strict(),
-        outputSchema: sendMessageOutputSchema,
+        outputSchema: z.object({
+          messageId: z.string(),
+          droidMessageId: z.string().optional(),
+          recipientId: z.string().optional(),
+          recipientTitle: z.string().optional(),
+          recipientKind: sessionKindSchema.optional(),
+          recipientStatus: sessionStatusSchema.optional(),
+          channelId: z.string().optional(),
+          threadId: z.string().optional(),
+          seq: z.number().optional(),
+          deliveries: z.array(deliveryReceiptSchema),
+        }),
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
       },
       async (args, extra) => {
@@ -298,18 +336,24 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
       {
         title: 'Send Swarm Message',
         description:
-          'Send a direct message to a session UUID. SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents). Task subagents cannot send messages.',
+          'Send an async one-way direct message to a session UUID or Factory session URL. Queues if the recipient is running, wakes if idle; replies arrive later as `[swarm ...]` turns, never inline. SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents). Task subagents cannot send messages.',
         inputSchema: z
           .object({
             to: z
               .string()
               .trim()
               .min(1)
-              .describe('Target session UUID (find via `discover` or `search_sessions`).'),
+              .describe('Target session UUID or Factory session URL (find via `discover` or `search_sessions`).'),
             body: z.string().min(1).max(32_000).describe('Message body.'),
           })
           .strict(),
-        outputSchema: sendMessageOutputSchema,
+        outputSchema: z.object({
+          droidMessageId: z.string(),
+          recipientId: z.string(),
+          recipientTitle: z.string(),
+          recipientKind: sessionKindSchema,
+          recipientStatus: sessionStatusSchema.optional(),
+        }),
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
       },
       async (args, extra) => {
@@ -320,7 +364,13 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
             to: args.to,
             body: args.body,
           });
-          return structuredResult(result as unknown as Record<string, unknown>);
+          return structuredResult({
+            droidMessageId: result.droidMessageId!,
+            recipientId: result.recipientId!,
+            recipientTitle: result.recipientTitle!,
+            recipientKind: result.recipientKind!,
+            ...(result.recipientStatus ? { recipientStatus: result.recipientStatus } : {}),
+          });
         } catch (err) {
           return errorResult(err);
         }
@@ -328,13 +378,13 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
     );
   }
 
-  // 4. search_sessions
+  // 3. search_sessions
   server.registerTool(
     'search_sessions',
     {
-      title: 'Search Sessions',
+      title: 'Search Factory Cloud Sessions',
       description:
-        'Find Factory sessions by multi-term / "phrase" / OR queries and structured facets. Pass a result `sessionId` (and hit `messageId`) directly to `read_session`.',
+        'Search Factory Cloud sessions (including archived by default) by multi-term / "phrase" / OR queries and structured facets (`kind`, `status`, `workstream_id`, `has_pr`, `model`, time window). Prefer over native regex `SearchSessions` when filtering by workstream, PR, kind, or status, or when you need `canMessage` + `messageId` anchors for `read_session`.',
       inputSchema: z
         .object({
           query: z
@@ -351,10 +401,13 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
             .trim()
             .min(1)
             .optional()
-            .describe('Workstream UUID, or "current" for your own workstream.'),
+            .describe('Workstream UUID/URL, or "current" for your own workstream.'),
           model: z.string().trim().min(1).optional().describe('Model substring filter (case-insensitive).'),
           has_pr: z.boolean().optional().describe('Filter by presence of PR artifacts.'),
-          include_archived: z.boolean().optional().describe('Include archived sessions (default false).'),
+          include_archived: z
+            .boolean()
+            .optional()
+            .describe('Include archived sessions (default true; pass false for active sessions only).'),
           since: z
             .union([z.string(), z.number()])
             .optional()
@@ -368,8 +421,6 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
         .strict(),
       outputSchema: z.object({
         query: z.string().optional(),
-        subQueriesExecuted: z.array(z.string()),
-        totalCandidates: z.number(),
         warnings: z.array(z.string()).optional(),
         results: z.array(
           z.object({
@@ -378,11 +429,12 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
             title: z.string(),
             status: sessionStatusSchema,
             workstreamId: z.string().optional(),
+            canMessage: z.boolean().optional(),
             archived: z.boolean(),
             model: z.string().optional(),
             artifacts: z.array(artifactSchema),
             artifactCount: z.number(),
-            updatedAt: z.number(),
+            updatedAt: z.string(),
             score: z.number(),
             matchedTerms: z.array(z.string()),
             hits: z.array(z.object({ messageId: z.string(), snippet: z.string() })),
@@ -416,24 +468,34 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
     }
   );
 
-  // 5. read_session
+  // 4. read_session
   server.registerTool(
     'read_session',
     {
-      title: 'Read Session Transcript',
+      title: 'Read Factory Cloud Session Transcript',
       description:
-        'Read a Factory session transcript with lineage and artifact metadata. Pass `around_message_id` from `search_sessions` hits to jump straight to that exchange.',
+        'Read a Factory Cloud session transcript with lineage (`workstreamId`, `parentSessionId`) and artifact metadata. Prefer over native `ReadSession` when jumping to `around_message_id` from `search_sessions`, filtering by `role`, reading from `head`, or inspecting tool inputs. Accepts a session UUID or Factory session URL; pass returned `nextCursor` to `cursor` to page further.',
       inputSchema: z
         .object({
-          session_id: z.string().trim().min(1).describe('Session UUID to read.'),
+          session_id: z
+            .string()
+            .trim()
+            .min(1)
+            .describe('Session UUID or Factory session URL (e.g. https://app.factory.ai/sessions/<id>).'),
           around_message_id: z
             .string()
             .trim()
             .min(1)
             .optional()
-            .describe('Anchor message ID to center the window around.'),
+            .describe('Anchor message ID (from `search_sessions` hits) to center the window around.'),
           before: z.number().int().min(0).max(50).optional().describe('Messages before anchor (default 5).'),
           after: z.number().int().min(0).max(50).optional().describe('Messages after anchor (default 10).'),
+          cursor: z
+            .string()
+            .trim()
+            .min(1)
+            .optional()
+            .describe('Pagination cursor returned by a previous `read_session` call.'),
           limit: z
             .number()
             .int()
@@ -441,7 +503,10 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
             .max(100)
             .optional()
             .describe('Max messages when not anchoring (default 20).'),
-          from: z.enum(['head', 'tail']).optional().describe('Start ("head") or latest ("tail", default).'),
+          from: z
+            .enum(['head', 'tail'])
+            .optional()
+            .describe('Start ("head") or latest ("tail", default) when `around_message_id` and `cursor` are omitted.'),
           role: z.enum(['user', 'assistant', 'tool']).optional().describe('Optional role filter.'),
           include_tool_inputs: z
             .boolean()
@@ -469,9 +534,11 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
           messageCount: z.number(),
           artifacts: z.array(artifactSchema),
           artifactCount: z.number(),
-          updatedAt: z.number(),
+          updatedAt: z.string(),
         }),
         totalFetched: z.number(),
+        hasMore: z.boolean(),
+        nextCursor: z.string().optional(),
         note: z.string().optional(),
         messages: z.array(
           z.object({
@@ -479,7 +546,7 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
             index: z.number(),
             role: z.string(),
             sender: z.string().optional(),
-            createdAt: z.number().optional(),
+            createdAt: z.string().optional(),
             text: z.string(),
             isAnchor: z.boolean().optional(),
           })
@@ -494,6 +561,7 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
           ...(args.around_message_id !== undefined ? { aroundMessageId: args.around_message_id } : {}),
           ...(args.before !== undefined ? { before: args.before } : {}),
           ...(args.after !== undefined ? { after: args.after } : {}),
+          ...(args.cursor !== undefined ? { cursor: args.cursor } : {}),
           ...(args.limit !== undefined ? { limit: args.limit } : {}),
           ...(args.from !== undefined ? { from: args.from } : {}),
           ...(args.role !== undefined ? { role: args.role } : {}),
@@ -521,7 +589,7 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
       {
         title: 'Read Board Messages',
         description:
-          'Pull new messages from a board channel (`ws:<workstreamId>` or `ch:<slug>`) or thread, advancing your read cursor.',
+          'Pull new messages from a board channel (`ws:<workstreamId>` or `ch:<slug>`) or thread, advancing your durable read cursor.',
         inputSchema: z
           .object({
             target: z
@@ -549,12 +617,12 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
               senderId: z.string(),
               senderLabel: z.string(),
               body: z.string(),
-              createdAt: z.number(),
+              createdAt: z.string(),
             })
           ),
           cursorSeq: z.number(),
         }),
-        annotations: { readOnlyHint: true, openWorldHint: true },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
       },
       async (args, extra) => {
         try {
@@ -600,7 +668,10 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
             delivery: args.delivery,
             ...(args.topic !== undefined ? { topic: args.topic } : {}),
           });
-          return structuredResult(result as unknown as Record<string, unknown>);
+          return structuredResult({
+            ...result,
+            updatedAt: formatIsoTimestamp(result.updatedAt),
+          });
         } catch (err) {
           return errorResult(err);
         }
@@ -644,7 +715,7 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
               id: z.string(),
               topic: z.string().optional(),
               createdBy: z.string(),
-              createdAt: z.number(),
+              createdAt: z.string(),
             })
           ),
         }),
@@ -654,7 +725,12 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
         try {
           const callerId = extractCallerSessionId(extra as { _meta?: Record<string, unknown> });
           const channels = await messaging.listChannels(callerId);
-          return structuredResult({ channels });
+          return structuredResult({
+            channels: channels.map((c) => ({
+              ...c,
+              createdAt: formatIsoTimestamp(c.createdAt),
+            })),
+          });
         } catch (err) {
           return errorResult(err);
         }

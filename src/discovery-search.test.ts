@@ -22,12 +22,22 @@ describe('SwarmDiscoveryService (unrestricted discovery + accurate canMessage)',
     const byQuery = await svc.discover({ callerId: IDS.plainIdle, query: 'stripe' });
     expect(byQuery.peers.map((p) => p.sessionId)).toEqual([IDS.wsB]);
 
-    // Drill down into a specific workstream's tree: orchestrator (canMessage=true) + SpawnAgents (canMessage=false for plain session)
-    const tree = await svc.discover({ callerId: IDS.plainIdle, workstreamId: IDS.wsA });
-    const treeMap = new Map(tree.peers.map((p) => [p.sessionId, p.canMessage]));
-    expect(treeMap.get(IDS.wsA)).toBe(true);
-    expect(treeMap.get(IDS.agentA1)).toBe(false);
-    expect(treeMap.get(IDS.agentA2)).toBe(false);
+    // Drill down into a specific workstream's tree (accepts Factory URL): orchestrator (canMessage=true) + foreign_agent children (canMessage=false)
+    const tree = await svc.discover({
+      callerId: IDS.plainIdle,
+      workstreamId: `https://app.factory.ai/sessions/${IDS.wsA}`,
+    });
+    const treeById = new Map(tree.peers.map((p) => [p.sessionId, p]));
+    expect(treeById.get(IDS.wsA)?.canMessage).toBe(true);
+    expect(treeById.get(IDS.agentA1)?.canMessage).toBe(false);
+    expect(treeById.get(IDS.agentA1)?.relationship).toBe('foreign_agent');
+    expect(treeById.get(IDS.agentA2)?.canMessage).toBe(false);
+    expect(treeById.get(IDS.agentA2)?.relationship).toBe('foreign_agent');
+    expect(treeById.get(IDS.wsA)?.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+
+    // Explicit status="idle" under scope="auto" surfaces idle plain sessions instead of hiding them
+    const idleOnly = await svc.discover({ callerId: IDS.plainRunning, status: 'idle' });
+    expect(idleOnly.peers.map((p) => p.sessionId)).toContain(IDS.plainIdle);
   });
 
   it('Task subagent can discover workstreams and owner, with canMessage=false on every peer', async () => {
@@ -120,6 +130,11 @@ describe('SwarmSearchService (rewritten SessionSearch + 503 resilience + anchore
     expect(res.results[0]?.sessionId).toBe(IDS.agentA1);
     expect(res.results[0]?.matchedTerms).toEqual(['oauth', 'timeout']);
     expect(res.results[0]?.hits[0]?.messageId).toBe('m-a1-1');
+    expect(res.results[0]?.canMessage).toBe(true);
+    expect(res.results[0]?.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    // Foreign SpawnAgent shows canMessage=false right in search results
+    const foreignMatch = res.results.find((r) => r.sessionId === IDS.agentB1);
+    expect(foreignMatch?.canMessage).toBe(false);
 
     const prOnly = await svc.searchSessions({
       callerId: IDS.wsA,
@@ -130,6 +145,22 @@ describe('SwarmSearchService (rewritten SessionSearch + 503 resilience + anchore
 
     const gpt5Only = await svc.searchSessions({ query: 'timeout', model: 'gpt-5' });
     expect(gpt5Only.results.map((r) => r.sessionId)).toEqual([IDS.agentA2]);
+    expect(gpt5Only.results[0]?.canMessage).toBeUndefined();
+
+    // Archived sessions are included by default in historical search, and excluded when includeArchived=false
+    const withArchived = await svc.searchSessions({ query: 'Archived' });
+    expect(withArchived.results.map((r) => r.sessionId)).toContain(IDS.agentAArchived);
+    const activeOnly = await svc.searchSessions({ query: 'Archived', includeArchived: false });
+    expect(activeOnly.results.map((r) => r.sessionId)).not.toContain(IDS.agentAArchived);
+    expect(activeOnly.results).toHaveLength(0);
+
+    // workstream_id="current" gives distinct, snake_case errors for missing caller vs standalone caller
+    await expect(svc.searchSessions({ workstreamId: 'current' })).rejects.toThrow(
+      /workstream_id="current" requires caller session identity/
+    );
+    await expect(svc.searchSessions({ callerId: IDS.plainRunning, workstreamId: 'current' })).rejects.toThrow(
+      /workstream_id="current" requires the calling session to belong to a workstream/
+    );
   });
 
   it('degrades gracefully when backend /api/v0/sessions/search returns 503 timeout, still returning fast title/workstream hits', async () => {
@@ -166,7 +197,7 @@ describe('SwarmSearchService (rewritten SessionSearch + 503 resilience + anchore
 
     const svc = new SwarmSearchService(gw, new IdentityResolver(gw));
     const read = await svc.readSession({
-      sessionId: IDS.agentA1,
+      sessionId: `https://app.factory.ai/sessions/${IDS.agentA1}`,
       aroundMessageId: 'msg-6',
       before: 2,
       after: 2,
@@ -174,11 +205,67 @@ describe('SwarmSearchService (rewritten SessionSearch + 503 resilience + anchore
 
     expect(read.session.kind).toBe('agent');
     expect(read.session.workstreamId).toBe(IDS.wsA);
+    expect(read.session.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     expect(read.messages.map((m) => m.id)).toEqual(['msg-4', 'msg-5', 'msg-6', 'msg-7', 'msg-8']);
     const anchor = read.messages.find((m) => m.id === 'msg-6');
     expect(anchor?.isAnchor).toBe(true);
+    expect(anchor?.createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     expect(anchor?.text).toContain('Found the root cause: lock contention.');
     expect(anchor?.text).toContain('[tool_use:Edit]');
     expect(anchor?.text).not.toContain('hidden');
+  });
+
+  it('readSession walks accurately to true tail/head on >100-message sessions and supports gap-free cursor paging', async () => {
+    const gw = buildStandardFixture();
+    for (let i = 0; i < 120; i++) {
+      gw.addMessage(IDS.agentA1, {
+        id: `m-${i}`,
+        seq: i,
+        role: i % 2 === 0 ? 'user' : 'assistant',
+        content: [{ type: 'text', text: `Message ${i}` }],
+        createdAt: 1_700_000_000_000 + i * 1000,
+      });
+    }
+
+    const svc = new SwarmSearchService(gw, new IdentityResolver(gw));
+
+    // Ascending API: from="tail" must walk to 110..119, not stop at 40..49
+    const tail = await svc.readSession({ sessionId: IDS.agentA1, from: 'tail', limit: 10 });
+    expect(tail.messages.map((m) => m.id)).toEqual(Array.from({ length: 10 }, (_, i) => `m-${110 + i}`));
+    expect(tail.hasMore).toBe(false);
+
+    // Ascending API: from="head" + cursor paging must have zero gaps
+    const page1 = await svc.readSession({ sessionId: IDS.agentA1, from: 'head', limit: 10 });
+    expect(page1.messages.map((m) => m.id)).toEqual(Array.from({ length: 10 }, (_, i) => `m-${i}`));
+    expect(page1.hasMore).toBe(true);
+    expect(page1.nextCursor).toBe('10');
+
+    const page2 = await svc.readSession({ sessionId: IDS.agentA1, cursor: page1.nextCursor!, limit: 10 });
+    expect(page2.messages.map((m) => m.id)).toEqual(Array.from({ length: 10 }, (_, i) => `m-${10 + i}`));
+    expect(page2.nextCursor).toBe('20');
+
+    // Descending API: from="tail" returns 110..119 on page 1 with cursor, and from="head" walks to 0..9
+    const origGetMessages = gw.getMessages.bind(gw);
+    gw.getMessages = async (sessionId, params) => {
+      const all = [...(gw.transcripts.get(sessionId) ?? [])].reverse();
+      const offset = params?.cursor ? Number(params.cursor) : 0;
+      const lim = params?.limit ?? 50;
+      const slice = all.slice(offset, offset + lim);
+      const next = offset + slice.length;
+      return {
+        messages: slice,
+        ...(next < all.length ? { nextCursor: String(next) } : {}),
+        hasMore: next < all.length,
+      };
+    };
+    const descTail = await svc.readSession({ sessionId: IDS.agentA1, from: 'tail', limit: 10 });
+    expect(descTail.messages.map((m) => m.id)).toEqual(Array.from({ length: 10 }, (_, i) => `m-${110 + i}`));
+    expect(descTail.hasMore).toBe(true);
+    expect(descTail.nextCursor).toBe('10');
+
+    const descHead = await svc.readSession({ sessionId: IDS.agentA1, from: 'head', limit: 10 });
+    expect(descHead.messages.map((m) => m.id)).toEqual(Array.from({ length: 10 }, (_, i) => `m-${i}`));
+    expect(descHead.hasMore).toBe(false);
+    gw.getMessages = origGetMessages;
   });
 });

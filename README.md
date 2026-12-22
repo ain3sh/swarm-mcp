@@ -88,8 +88,8 @@ Inspired by [`dsx`](https://github.com/ain3sh/dsx) and [`context-mcp`](https://g
 | Tool | Mental Model | Hits | Returns | Pipes Into |
 | --- | --- | --- | --- | --- |
 | **`discover`** | Live swarm roster & org chart (`dsx list` + `dsx tree`) | Metadata only (fast, never 503s) | Caller-relative `relationship`, `canMessage`, inbox `preview`, `attention`, PR links, or full workstream tree (`workstream_id`) | `send_message`, `discover({ workstream_id })` |
-| **`search_sessions`** | Historical transcript & facet search (`dsx search`) | Full-text `/api/v0/sessions/search` + fast parallel title/workstream index | Ranked sessions with `score`, `matchedTerms`, capped `artifacts`, and `hits[{ messageId, snippet }]` | `read_session({ session_id, around_message_id })` |
-| **`read_session`** | Anchored transcript reader (`dsx show` + `dsx export`) | `getMessage` + paged `getMessages` | Lineage/artifact header + clean compact transcript centered around `around_message_id` (or `head`/`tail`) | Direct model reasoning |
+| **`search_sessions`** | Historical transcript & facet search (`dsx search`) | Full-text `/api/v0/sessions/search` + fast parallel title/workstream index | Ranked sessions (including archived by default) with `canMessage`, `score`, `matchedTerms`, capped `artifacts`, and `hits[{ messageId, snippet }]` | `read_session({ session_id, around_message_id })` |
+| **`read_session`** | Anchored transcript reader (`dsx show` + `dsx export`) | `getMessage` + paged `getMessages` | Lineage/artifact header + clean compact transcript centered around `around_message_id`, `head`/`tail`, or `cursor` paging | Direct model reasoning |
 
 ---
 
@@ -112,7 +112,7 @@ discover({ scope: "all", status: "running" })
 
 ### `send_message`
 
-Send a scoped 1:1 DM (`{ to, body }`) to a session UUID — or, with `SWARM_BOARDS=1`, post/reply to a board channel (`ws:<workstreamId>`, `ch:<slug>`).
+Send an async one-way 1:1 DM (`{ to, body }`) to a session UUID or Factory session URL — or, with `SWARM_BOARDS=1`, post/reply to a board channel (`ws:<workstreamId>`, `ch:<slug>`). Delivery failures return an MCP error (`isError: true`), and incoming `[swarm ...]` envelopes carry an explicit reply cue so cold-woken recipients reply via `send_message`.
 
 ```js
 // DM a workstream orchestrator, standalone session, or sibling SpawnAgent
@@ -141,7 +141,7 @@ If Factory Cloud's `/api/v0/sessions/search` returns `503` on a wide time range,
 
 ### `read_session`
 
-Jump straight to a hit's `messageId` with surrounding context, or read `head`/`tail` with compact tool summaries.
+Jump straight to a hit's `messageId` with surrounding context, page through long sessions with `cursor`/`nextCursor`, or read `head`/`tail` with compact tool summaries. Accepts a session UUID or Factory session URL.
 
 ```js
 // Jump directly to a search_sessions hit
@@ -189,5 +189,5 @@ Thread starters (`expect_reply: true`) and thread replies auto-subscribe partici
 ```bash
 npm run typecheck   # strict tsc --noEmit (exactOptionalPropertyTypes + noUncheckedIndexedAccess)
 npm run build       # compile dist/
-npm test            # 30 Vitest unit + InMemoryTransport MCP protocol tests
+npm test            # 32 Vitest unit + InMemoryTransport MCP protocol tests
 ```

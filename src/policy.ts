@@ -75,7 +75,7 @@ export function authorize(
         return ALLOW;
       }
       return deny(
-        `Cannot message SpawnAgent "${peer.title}" in another workstream (${peer.workstreamId ?? 'unknown'}); message its workstream orchestrator instead.`
+        `Cannot message SpawnAgent "${peer.title}" directly; message its workstream orchestrator (${peer.workstreamId ?? 'unknown'}) instead.`
       );
     }
 
@@ -84,7 +84,7 @@ export function authorize(
       return ALLOW;
     }
     return deny(
-      `Plain sessions cannot message SpawnAgent children directly (target "${peer.title}" belongs to workstream ${peer.workstreamId ?? 'unknown'}); message its workstream orchestrator instead.`
+      `Plain sessions cannot message SpawnAgent "${peer.title}" directly; message its workstream orchestrator (${peer.workstreamId ?? 'unknown'}) instead.`
     );
   }
 

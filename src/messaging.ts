@@ -5,7 +5,9 @@ import type { DeliverySink } from './delivery.js';
 import type { IdentityResolver } from './identity.js';
 import { authorize } from './policy.js';
 import {
+  formatIsoTimestamp,
   isUuid,
+  normalizeSessionId,
   parseChannelId,
   type BoardMessage,
   type ChannelId,
@@ -13,6 +15,8 @@ import {
   type DeliveryMode,
   type DeliveryReceipt,
   type SessionIdentity,
+  type SessionKind,
+  type SessionStatus,
   type Subscription,
   type SwarmPolicyConfig,
 } from './types.js';
@@ -29,6 +33,11 @@ export interface SendMessageInput {
 
 export interface SendMessageOutput {
   messageId: string;
+  droidMessageId?: string;
+  recipientId?: string;
+  recipientTitle?: string;
+  recipientKind?: SessionKind;
+  recipientStatus?: SessionStatus;
   channelId?: ChannelId;
   threadId?: string;
   seq?: number;
@@ -53,7 +62,7 @@ export interface ReadMessagesOutput {
     senderId: string;
     senderLabel: string;
     body: string;
-    createdAt: number;
+    createdAt: string;
   }>;
   cursorSeq: number;
 }
@@ -93,9 +102,9 @@ export class SwarmMessagingService {
 
   async sendMessage(input: SendMessageInput): Promise<SendMessageOutput> {
     const caller = await this.identity.resolveRequired(input.callerId, 'Caller');
-    const rawTarget = input.to.trim();
+    const rawTarget = normalizeSessionId(input.to);
 
-    // Case 1: Session UUID -> 1:1 DM.
+    // Case 1: Session UUID (or Factory session URL) -> 1:1 DM.
     if (isUuid(rawTarget)) {
       const peer = await this.identity.resolveRequired(rawTarget, 'Recipient');
       const decision = authorize(caller, 'post', { kind: 'dm', peer }, this.policyConfig);
@@ -109,8 +118,18 @@ export class SwarmMessagingService {
         recipient: peer,
         body: input.body,
       });
+      if (receipt.status === 'failed') {
+        throw new Error(
+          `Failed to deliver message to "${peer.title}" (${peer.sessionId}): ${receipt.error}`
+        );
+      }
       return {
         messageId,
+        droidMessageId: receipt.droidMessageId,
+        recipientId: peer.sessionId,
+        recipientTitle: peer.title,
+        recipientKind: peer.kind,
+        ...(receipt.recipientStatus ? { recipientStatus: receipt.recipientStatus } : {}),
         deliveries: [receipt],
       };
     }
@@ -259,7 +278,7 @@ export class SwarmMessagingService {
         senderId: m.senderId,
         senderLabel: m.senderLabel,
         body: m.body,
-        createdAt: m.createdAt,
+        createdAt: formatIsoTimestamp(m.createdAt),
       })),
       cursorSeq: maxSeq ?? afterSeq,
     };

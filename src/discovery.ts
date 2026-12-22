@@ -3,6 +3,8 @@ import { classifyChildSession, classifySession, type IdentityResolver } from './
 import { authorize } from './policy.js';
 import {
   compactArtifacts,
+  formatIsoTimestamp,
+  normalizeSessionId,
   workstreamChannelId,
   type ChannelId,
   type SessionArtifact,
@@ -12,7 +14,7 @@ import {
   type SwarmPolicyConfig,
 } from './types.js';
 
-export type DiscoverScope = 'auto' | 'workstream' | 'workstreams' | 'running' | 'all';
+export type DiscoverScope = 'auto' | 'workstream' | 'workstreams' | 'all';
 
 export type PeerRelationship =
   | 'owner'
@@ -20,6 +22,7 @@ export type PeerRelationship =
   | 'sibling_agent'
   | 'own_agent'
   | 'workstream_orchestrator'
+  | 'foreign_agent'
   | 'running_session'
   | 'session';
 
@@ -48,7 +51,7 @@ export interface DiscoveredPeer {
   needsActionCount?: number;
   artifacts: SessionArtifact[];
   artifactCount: number;
-  updatedAt: number;
+  updatedAt: string;
 }
 
 export interface DiscoverOutput {
@@ -69,6 +72,7 @@ const RELATIONSHIP_PRIORITY: Record<PeerRelationship, number> = {
   own_agent: 1,
   sibling_agent: 1,
   workstream_orchestrator: 2,
+  foreign_agent: 3,
   running_session: 4,
   session: 5,
 };
@@ -98,6 +102,7 @@ function matchesQuery(peer: DiscoveredPeer, fullArtifacts: readonly SessionArtif
 interface InternalPeer {
   peer: DiscoveredPeer;
   fullArtifacts: SessionArtifact[];
+  updatedAtMs: number;
 }
 
 function toPeer(
@@ -124,9 +129,10 @@ function toPeer(
       ...(extra?.needsActionCount !== undefined ? { needsActionCount: extra.needsActionCount } : {}),
       artifacts,
       artifactCount,
-      updatedAt: identity.updatedAt,
+      updatedAt: formatIsoTimestamp(identity.updatedAt),
     },
     fullArtifacts: identity.artifacts,
+    updatedAtMs: identity.updatedAt,
   };
 }
 
@@ -267,7 +273,7 @@ export class SwarmDiscoveryService {
 
     // Targeted workstream drill-down (`discover({ workstreamId })`): show orchestrator + all children.
     if (input.workstreamId?.trim()) {
-      const targetWsId = input.workstreamId.trim();
+      const targetWsId = normalizeSessionId(input.workstreamId);
       const [lead, children] = await Promise.all([
         this.identity.resolve(targetWsId),
         this.listChildren(targetWsId, includeArchived),
@@ -287,7 +293,7 @@ export class SwarmDiscoveryService {
             ? 'own_agent'
             : caller.kind === 'agent' && callerWsId === targetWsId
               ? 'sibling_agent'
-              : 'session';
+              : 'foreign_agent';
         addPeer(
           toPeer(id, caller, rel, this.policyConfig, {
             ...(child.attention?.kind ? { attention: child.attention.kind } : {}),
@@ -346,11 +352,10 @@ export class SwarmDiscoveryService {
       (scope === 'auto' && Boolean(input.query?.trim()));
 
     const wantPlain =
-      scope === 'running' ||
       scope === 'all' ||
       (scope === 'auto' && (caller.kind === 'orchestrator' || caller.kind === 'session'));
 
-    const runningOnly = scope === 'running' || (scope === 'auto' && !input.query?.trim());
+    const runningOnly = scope === 'auto' && !input.query?.trim() && !input.status;
     const [workstreams, plains] = await Promise.all([
       wantWorkstreams
         ? this.collectWorkstreams(caller, callerWsId, includeArchived)
@@ -379,7 +384,7 @@ export class SwarmDiscoveryService {
       const prioDiff =
         RELATIONSHIP_PRIORITY[a.peer.relationship] - RELATIONSHIP_PRIORITY[b.peer.relationship];
       if (prioDiff !== 0) return prioDiff;
-      return b.peer.updatedAt - a.peer.updatedAt;
+      return b.updatedAtMs - a.updatedAtMs;
     });
 
     const boardChannel =

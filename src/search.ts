@@ -5,12 +5,16 @@ import type {
   RawSession,
 } from './factory-client.js';
 import { classifySession, type IdentityResolver } from './identity.js';
+import { authorize } from './policy.js';
 import {
   compactArtifacts,
+  formatIsoTimestamp,
+  normalizeSessionId,
   type SessionArtifact,
   type SessionIdentity,
   type SessionKind,
   type SessionStatus,
+  type SwarmPolicyConfig,
 } from './types.js';
 
 export interface SearchSessionsInput {
@@ -37,11 +41,12 @@ export interface SearchSessionMatch {
   title: string;
   status: SessionStatus;
   workstreamId?: string;
+  canMessage?: boolean;
   archived: boolean;
   model?: string;
   artifacts: SessionArtifact[];
   artifactCount: number;
-  updatedAt: number;
+  updatedAt: string;
   score: number;
   matchedTerms: string[];
   hits: Array<{ messageId: string; snippet: string }>;
@@ -49,8 +54,6 @@ export interface SearchSessionMatch {
 
 export interface SearchSessionsOutput {
   query?: string;
-  subQueriesExecuted: string[];
-  totalCandidates: number;
   warnings?: string[];
   results: SearchSessionMatch[];
 }
@@ -63,9 +66,11 @@ export interface ReadSessionInput {
   before?: number;
   /** Messages to include after aroundMessageId (default 10). */
   after?: number;
+  /** Pagination cursor returned by a previous read_session call. */
+  cursor?: string;
   /** Max messages to return when reading chronologically without aroundMessageId (default 20, max 100). */
   limit?: number;
-  /** Read from start ('head') or most recent ('tail', default) when aroundMessageId is omitted. */
+  /** Read from start ('head') or most recent ('tail', default) when aroundMessageId and cursor are omitted. */
   from?: 'head' | 'tail';
   /** Filter by message role when not anchoring around a messageId. */
   role?: 'user' | 'assistant' | 'tool';
@@ -78,7 +83,7 @@ export interface FormattedSessionMessage {
   index: number;
   role: string;
   sender?: string;
-  createdAt?: number;
+  createdAt?: string;
   text: string;
   isAnchor?: boolean;
 }
@@ -96,9 +101,11 @@ export interface ReadSessionOutput {
     messageCount: number;
     artifacts: SessionArtifact[];
     artifactCount: number;
-    updatedAt: number;
+    updatedAt: string;
   };
   totalFetched: number;
+  hasMore: boolean;
+  nextCursor?: string;
   note?: string;
   messages: FormattedSessionMessage[];
 }
@@ -353,10 +360,35 @@ function formatSender(msg: RawMessage): string | undefined {
   return undefined;
 }
 
+function detectPageOrder(messages: readonly RawMessage[]): 'asc' | 'desc' {
+  if (messages.length < 2) return 'asc';
+  const first = messages[0]!;
+  const last = messages[messages.length - 1]!;
+  if (first.seq !== undefined && last.seq !== undefined && first.seq !== last.seq) {
+    return first.seq < last.seq ? 'asc' : 'desc';
+  }
+  if (
+    first.createdAt !== undefined &&
+    last.createdAt !== undefined &&
+    first.createdAt !== last.createdAt
+  ) {
+    return first.createdAt < last.createdAt ? 'asc' : 'desc';
+  }
+  return 'asc';
+}
+
+function sortChronological(messages: readonly RawMessage[]): RawMessage[] {
+  return [...messages].sort((a, b) => {
+    if (a.seq !== undefined && b.seq !== undefined && a.seq !== b.seq) return a.seq - b.seq;
+    return (a.createdAt ?? 0) - (b.createdAt ?? 0);
+  });
+}
+
 export class SwarmSearchService {
   constructor(
     private readonly gateway: FactoryGateway,
-    private readonly identity: IdentityResolver
+    private readonly identity: IdentityResolver,
+    private readonly policyConfig: SwarmPolicyConfig = { enableBoards: false }
   ) {}
 
   private async hydrateSessions(
@@ -452,17 +484,26 @@ export class SwarmSearchService {
     const limit = Math.min(Math.max(input.limit ?? 10, 1), 30);
     const updatedAfter = parseTimestamp(input.since);
     const updatedBefore = parseTimestamp(input.until);
-    const includeArchived = input.includeArchived ?? false;
+    const includeArchived = input.includeArchived ?? true;
 
     const caller = input.callerId ? await this.identity.resolve(input.callerId).catch(() => null) : null;
     const callerWorkstreamId = caller?.workstreamId ?? (caller?.kind === 'orchestrator' ? caller.sessionId : undefined);
 
     let targetWorkstreamId = input.workstreamId?.trim();
     if (targetWorkstreamId === 'current') {
+      if (!input.callerId) {
+        throw new Error(
+          'workstream_id="current" requires caller session identity (_meta.assemblySessionId was not provided by the MCP client).'
+        );
+      }
       if (!callerWorkstreamId) {
-        throw new Error('workstreamId="current" requires the caller to belong to a workstream.');
+        throw new Error(
+          'workstream_id="current" requires the calling session to belong to a workstream.'
+        );
       }
       targetWorkstreamId = callerWorkstreamId;
+    } else if (targetWorkstreamId) {
+      targetWorkstreamId = normalizeSessionId(targetWorkstreamId);
     }
 
     const plan = planSearchQuery(input.query ?? '');
@@ -672,17 +713,21 @@ export class SwarmSearchService {
       });
 
       const { artifacts, artifactCount } = compactArtifacts(session.artifacts, 8);
+      const canMessage = caller
+        ? authorize(caller, 'post', { kind: 'dm', peer: session }, this.policyConfig).allowed
+        : undefined;
       ranked.push({
         sessionId: session.sessionId,
         kind: session.kind,
         title: session.title,
         status: session.status,
         ...(session.workstreamId ? { workstreamId: session.workstreamId } : {}),
+        ...(canMessage !== undefined ? { canMessage } : {}),
         archived: session.archived,
         ...(session.model ? { model: session.model } : {}),
         artifacts,
         artifactCount,
-        updatedAt: session.updatedAt,
+        updatedAt: formatIsoTimestamp(session.updatedAt),
         score,
         matchedTerms,
         hits: hitList.slice(0, 3).map((h) => ({
@@ -694,21 +739,20 @@ export class SwarmSearchService {
 
     ranked.sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
-      return b.updatedAt - a.updatedAt;
+      return b.updatedAt.localeCompare(a.updatedAt);
     });
 
     const uniqueWarnings = [...new Set(warnings)];
     return {
       ...(plan.rawQuery ? { query: plan.rawQuery } : {}),
-      subQueriesExecuted: plan.subQueries,
-      totalCandidates: candidates.size,
       ...(uniqueWarnings.length > 0 ? { warnings: uniqueWarnings } : {}),
       results: ranked.slice(0, limit),
     };
   }
 
   async readSession(input: ReadSessionInput): Promise<ReadSessionOutput> {
-    const session = await this.identity.resolveRequired(input.sessionId, 'Target');
+    const normalizedId = normalizeSessionId(input.sessionId);
+    const session = await this.identity.resolveRequired(normalizedId, 'Target');
     const includeToolInputs = input.includeToolInputs ?? false;
     const maxChars = Math.min(Math.max(input.maxCharsPerMessage ?? 2000, 100), 20_000);
     const { artifacts, artifactCount } = compactArtifacts(session.artifacts, 15);
@@ -725,8 +769,26 @@ export class SwarmSearchService {
       messageCount: session.messageCount,
       artifacts,
       artifactCount,
-      updatedAt: session.updatedAt,
+      updatedAt: formatIsoTimestamp(session.updatedAt),
     };
+
+    const formatWindow = (
+      msgs: readonly RawMessage[],
+      baseOffset: number,
+      anchorId?: string
+    ): FormattedSessionMessage[] =>
+      msgs.map((m, i) => {
+        const sender = formatSender(m);
+        return {
+          id: m.id,
+          index: m.seq ?? baseOffset + i,
+          role: m.role,
+          ...(sender ? { sender } : {}),
+          ...(m.createdAt !== undefined ? { createdAt: formatIsoTimestamp(m.createdAt) } : {}),
+          text: formatMessageBlocks(m, includeToolInputs, maxChars),
+          ...(anchorId && m.id === anchorId ? { isAnchor: true } : {}),
+        };
+      });
 
     if (input.aroundMessageId) {
       const before = Math.min(Math.max(input.before ?? 5, 0), 50);
@@ -740,6 +802,7 @@ export class SwarmSearchService {
 
       const collected: RawMessage[] = [];
       let cursor: string | undefined;
+      let hasMore = false;
       let anchorIdx = -1;
       for (let page = 0; page < 10; page++) {
         const res = await this.gateway.getMessages(session.sessionId, {
@@ -747,38 +810,27 @@ export class SwarmSearchService {
           ...(cursor ? { cursor } : {}),
         });
         collected.push(...res.messages);
+        hasMore = res.hasMore;
+        cursor = res.nextCursor;
         anchorIdx = collected.findIndex((m) => m.id === input.aroundMessageId);
         if (anchorIdx >= 0 && anchorIdx >= before && collected.length - 1 - anchorIdx >= after) {
           break;
         }
-        if (!res.hasMore || !res.nextCursor) break;
-        cursor = res.nextCursor;
+        if (!hasMore || !cursor) break;
       }
 
       if (anchorIdx < 0) {
-        const sender = formatSender(anchor);
         return {
           session: sessionSummary,
           totalFetched: collected.length,
+          hasMore,
+          ...(cursor ? { nextCursor: cursor } : {}),
           note: `Anchor message "${input.aroundMessageId}" was outside the first ${collected.length} messages; returning the anchor message directly.`,
-          messages: [
-            {
-              id: anchor.id,
-              index: anchor.seq ?? 0,
-              role: anchor.role,
-              ...(sender ? { sender } : {}),
-              ...(anchor.createdAt !== undefined ? { createdAt: anchor.createdAt } : {}),
-              text: formatMessageBlocks(anchor, includeToolInputs, maxChars),
-              isAnchor: true,
-            },
-          ],
+          messages: formatWindow([anchor], anchor.seq ?? 0, input.aroundMessageId),
         };
       }
 
-      const chronological = [...collected].sort((a, b) => {
-        if (a.seq !== undefined && b.seq !== undefined && a.seq !== b.seq) return a.seq - b.seq;
-        return (a.createdAt ?? 0) - (b.createdAt ?? 0);
-      });
+      const chronological = sortChronological(collected);
       const chronoAnchorIdx = chronological.findIndex((m) => m.id === input.aroundMessageId);
       const start = Math.max(0, chronoAnchorIdx - before);
       const end = Math.min(chronological.length, chronoAnchorIdx + after + 1);
@@ -787,49 +839,82 @@ export class SwarmSearchService {
       return {
         session: sessionSummary,
         totalFetched: chronological.length,
-        messages: windowMsgs.map((m, i) => {
-          const sender = formatSender(m);
-          return {
-            id: m.id,
-            index: m.seq ?? start + i,
-            role: m.role,
-            ...(sender ? { sender } : {}),
-            ...(m.createdAt !== undefined ? { createdAt: m.createdAt } : {}),
-            text: formatMessageBlocks(m, includeToolInputs, maxChars),
-            ...(m.id === input.aroundMessageId ? { isAnchor: true } : {}),
-          };
-        }),
+        hasMore,
+        ...(cursor ? { nextCursor: cursor } : {}),
+        messages: formatWindow(windowMsgs, start, input.aroundMessageId),
       };
     }
 
     const limit = Math.min(Math.max(input.limit ?? 20, 1), 100);
+
+    // Explicit cursor pagination: fetch that exact page without walking.
+    if (input.cursor?.trim()) {
+      const page = await this.gateway.getMessages(session.sessionId, {
+        limit,
+        cursor: input.cursor.trim(),
+        ...(input.role ? { role: input.role } : {}),
+      });
+      const chronological = sortChronological(page.messages);
+      return {
+        session: sessionSummary,
+        totalFetched: chronological.length,
+        hasMore: page.hasMore,
+        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+        messages: formatWindow(chronological, 0),
+      };
+    }
+
     const from = input.from ?? 'tail';
-    const page = await this.gateway.getMessages(session.sessionId, {
-      limit: Math.max(limit, 50),
+    const firstPage = await this.gateway.getMessages(session.sessionId, {
+      limit,
       ...(input.role ? { role: input.role } : {}),
     });
+    const order = detectPageOrder(firstPage.messages);
+    const startsAtDesiredEdge =
+      (from === 'head' && order === 'asc') || (from === 'tail' && order === 'desc');
 
-    const chronological = [...page.messages].sort((a, b) => {
-      if (a.seq !== undefined && b.seq !== undefined && a.seq !== b.seq) return a.seq - b.seq;
-      return (a.createdAt ?? 0) - (b.createdAt ?? 0);
-    });
+    if (startsAtDesiredEdge || !firstPage.hasMore || !firstPage.nextCursor) {
+      const chronological = sortChronological(firstPage.messages);
+      const slice = from === 'head' ? chronological.slice(0, limit) : chronological.slice(-limit);
+      const baseOffset = from === 'head' ? 0 : Math.max(0, chronological.length - slice.length);
+      return {
+        session: sessionSummary,
+        totalFetched: chronological.length,
+        hasMore: firstPage.hasMore,
+        ...(firstPage.nextCursor ? { nextCursor: firstPage.nextCursor } : {}),
+        messages: formatWindow(slice, baseOffset),
+      };
+    }
+
+    // Desired edge is at the opposite end of pagination; walk forward up to 10 pages to reach it.
+    const collected: RawMessage[] = [...firstPage.messages];
+    let cursor: string | undefined = firstPage.nextCursor;
+    let hasMore: boolean = firstPage.hasMore;
+    for (let page = 0; page < 10 && hasMore && cursor; page++) {
+      const res = await this.gateway.getMessages(session.sessionId, {
+        limit: 100,
+        cursor,
+        ...(input.role ? { role: input.role } : {}),
+      });
+      collected.push(...res.messages);
+      hasMore = res.hasMore;
+      cursor = res.nextCursor;
+    }
+
+    const chronological = sortChronological(collected);
     const slice = from === 'head' ? chronological.slice(0, limit) : chronological.slice(-limit);
     const baseOffset = from === 'head' ? 0 : Math.max(0, chronological.length - slice.length);
+    const note = hasMore
+      ? `Reached the 10-page walk cap (${chronological.length} messages fetched); pass cursor="${cursor}" to continue.`
+      : undefined;
 
     return {
       session: sessionSummary,
       totalFetched: chronological.length,
-      messages: slice.map((m, i) => {
-        const sender = formatSender(m);
-        return {
-          id: m.id,
-          index: m.seq ?? baseOffset + i,
-          role: m.role,
-          ...(sender ? { sender } : {}),
-          ...(m.createdAt !== undefined ? { createdAt: m.createdAt } : {}),
-          text: formatMessageBlocks(m, includeToolInputs, maxChars),
-        };
-      }),
+      hasMore,
+      ...(cursor ? { nextCursor: cursor } : {}),
+      ...(note ? { note } : {}),
+      messages: formatWindow(slice, baseOffset),
     };
   }
 }

@@ -8,14 +8,15 @@ import { buildStandardFixture, IDS } from './test-helpers.js';
 import { workstreamChannelId, type SwarmPolicyConfig } from './types.js';
 
 describe('Delivery envelope and sender attribution', () => {
-  it('formats concise DM and board swarm envelopes', () => {
-    expect(
-      formatSwarmEnvelope({
-        senderId: IDS.agentA1,
-        messageId: 'm-1',
-        body: 'Need the login route path.',
-      })
-    ).toBe(`[swarm from=${IDS.agentA1} msg=m-1]\nNeed the login route path.`);
+  it('formats self-contained DM and board swarm envelopes without phantom DM msg handles', () => {
+    const dm = formatSwarmEnvelope({
+      senderId: IDS.agentA1,
+      body: 'Need the login route path.',
+    });
+    expect(dm).toBe(
+      `[swarm from=${IDS.agentA1} — reply via swarm send_message(to="${IDS.agentA1}") only if needed; plain text here does not reach sender]\nNeed the login route path.`
+    );
+    expect(dm).not.toContain('msg=');
 
     const ch = workstreamChannelId(IDS.wsA);
     expect(
@@ -26,7 +27,9 @@ describe('Delivery envelope and sender attribution', () => {
         messageId: 'm-2',
         body: 'API contract frozen.',
       })
-    ).toBe(`[swarm channel=${ch} thread=t-1 from=${IDS.agentA1} msg=m-2]\nAPI contract frozen.`);
+    ).toBe(
+      `[swarm channel=${ch} thread=t-1 from=${IDS.agentA1} msg=m-2 — reply via swarm send_message(to="${ch}", thread_id="t-1") only if needed]\nAPI contract frozen.`
+    );
   });
 
   it('uses kind=orchestrator ONLY when orchestrator messages its own workstream agent', () => {
@@ -63,18 +66,37 @@ describe('SwarmMessagingService', () => {
     return { gw, svc, boardStore };
   }
 
-  it('delivers 1:1 DMs between sibling SpawnAgents with clean envelope and attribution', async () => {
+  it('delivers 1:1 DMs between sibling SpawnAgents (accepting UUID or session URL) with clean envelope and attribution', async () => {
     const { gw, svc } = setup({ enableBoards: false });
     const sent = await svc.sendMessage({
       callerId: IDS.agentA1,
-      to: IDS.agentA2,
+      to: `https://app.factory.ai/sessions/${IDS.agentA2}`,
       body: 'Exported /api/oauth/callback.',
     });
     expect(sent.channelId).toBeUndefined();
+    expect(sent.recipientId).toBe(IDS.agentA2);
+    expect(sent.recipientTitle).toBe('Frontend Login Worker');
+    expect(sent.recipientKind).toBe('agent');
+    expect(sent.droidMessageId).toBeTruthy();
     expect(sent.deliveries[0]?.status).toBe('delivered');
     expect(gw.postedMessages).toHaveLength(1);
     expect(gw.postedMessages[0]?.sessionId).toBe(IDS.agentA2);
-    expect(gw.postedMessages[0]?.text).toContain(`[swarm from=${IDS.agentA1} msg=${sent.messageId}]\nExported /api/oauth/callback.`);
+    expect(gw.postedMessages[0]?.text).toContain(`[swarm from=${IDS.agentA1} — reply via swarm send_message(to="${IDS.agentA1}")`);
+    expect(gw.postedMessages[0]?.text).toContain('\nExported /api/oauth/callback.');
+  });
+
+  it('throws on failed 1:1 DM delivery instead of silently succeeding', async () => {
+    const { gw, svc } = setup({ enableBoards: false });
+    gw.postMessage = async () => {
+      throw new Error('Factory API postMessage failed (409): session_not_running');
+    };
+    await expect(
+      svc.sendMessage({
+        callerId: IDS.agentA1,
+        to: IDS.agentA2,
+        body: 'Ping',
+      })
+    ).rejects.toThrow(/Failed to deliver message to "Frontend Login Worker".*409/);
   });
 
   it('delivers cross-workstream and intra-workstream DMs directly in one hop', async () => {
