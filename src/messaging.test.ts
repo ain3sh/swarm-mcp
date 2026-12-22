@@ -1,46 +1,32 @@
 import { describe, expect, it } from 'vitest';
 
 import { MemoryBoardStore } from './board.js';
-import { buildApiSender, DeliverySink, formatSwarmEnvelope, parseSwarmEnvelope } from './delivery.js';
+import { buildApiSender, DeliverySink, formatSwarmEnvelope } from './delivery.js';
 import { classifySession, IdentityResolver } from './identity.js';
 import { SwarmMessagingService } from './messaging.js';
 import { buildStandardFixture, IDS } from './test-helpers.js';
-import { dmChannelId, workstreamChannelId, type SwarmPolicyConfig } from './types.js';
+import { workstreamChannelId, type SwarmPolicyConfig } from './types.js';
 
 describe('Delivery envelope and sender attribution', () => {
-  it('round-trips swarm envelope with and without expectReply/threadId', () => {
-    const ch = dmChannelId(IDS.agentA1, IDS.agentA2);
-    const text1 = formatSwarmEnvelope({
-      channelId: ch,
-      threadId: 't-1',
-      senderId: IDS.agentA1,
-      messageId: 'm-1',
-      body: 'Need the login route path.',
-      expectReply: true,
-    });
-    expect(parseSwarmEnvelope(text1)).toEqual({
-      channelId: ch,
-      threadId: 't-1',
-      fromSessionId: IDS.agentA1,
-      messageId: 'm-1',
-      expectReply: true,
-      body: 'Need the login route path.',
-    });
+  it('formats concise DM and board swarm envelopes', () => {
+    expect(
+      formatSwarmEnvelope({
+        senderId: IDS.agentA1,
+        messageId: 'm-1',
+        body: 'Need the login route path.',
+      })
+    ).toBe(`[swarm from=${IDS.agentA1} msg=m-1]\nNeed the login route path.`);
 
-    const text2 = formatSwarmEnvelope({
-      channelId: ch,
-      senderId: IDS.agentA1,
-      messageId: 'm-2',
-      body: 'FYI tests are green.',
-      expectReply: false,
-    });
-    expect(parseSwarmEnvelope(text2)).toEqual({
-      channelId: ch,
-      fromSessionId: IDS.agentA1,
-      messageId: 'm-2',
-      expectReply: false,
-      body: 'FYI tests are green.',
-    });
+    const ch = workstreamChannelId(IDS.wsA);
+    expect(
+      formatSwarmEnvelope({
+        channelId: ch,
+        threadId: 't-1',
+        senderId: IDS.agentA1,
+        messageId: 'm-2',
+        body: 'API contract frozen.',
+      })
+    ).toBe(`[swarm channel=${ch} thread=t-1 from=${IDS.agentA1} msg=m-2]\nAPI contract frozen.`);
   });
 
   it('uses kind=orchestrator ONLY when orchestrator messages its own workstream agent', () => {
@@ -73,41 +59,26 @@ describe('SwarmMessagingService', () => {
       enableBoards: true,
       ...policyOverrides,
     };
-    const svc = new SwarmMessagingService(gw, identity, boardStore, delivery, cfg);
+    const svc = new SwarmMessagingService(identity, boardStore, delivery, cfg);
     return { gw, svc, boardStore };
   }
 
-  it('delivers 1:1 DM between sibling SpawnAgents and reads the exchange back cleanly', async () => {
-    const { svc } = setup();
-    const sent1 = await svc.sendMessage({
+  it('delivers 1:1 DMs between sibling SpawnAgents with clean envelope and attribution', async () => {
+    const { gw, svc } = setup({ enableBoards: false });
+    const sent = await svc.sendMessage({
       callerId: IDS.agentA1,
       to: IDS.agentA2,
       body: 'Exported /api/oauth/callback.',
     });
-    expect(sent1.deliveries[0]?.status).toBe('delivered');
-
-    const sent2 = await svc.sendMessage({
-      callerId: IDS.agentA2,
-      to: IDS.agentA1,
-      threadId: sent1.threadId!,
-      body: 'Wired frontend to /api/oauth/callback.',
-      expectReply: false,
-    });
-    expect(sent2.deliveries[0]?.status).toBe('delivered');
-
-    const history = await svc.readMessages({
-      callerId: IDS.agentA1,
-      target: IDS.agentA2,
-    });
-    expect(history.messages).toHaveLength(2);
-    expect(history.messages[0]?.senderId).toBe(IDS.agentA1);
-    expect(history.messages[0]?.body).toBe('Exported /api/oauth/callback.');
-    expect(history.messages[1]?.senderId).toBe(IDS.agentA2);
-    expect(history.messages[1]?.body).toBe('Wired frontend to /api/oauth/callback.');
+    expect(sent.channelId).toBeUndefined();
+    expect(sent.deliveries[0]?.status).toBe('delivered');
+    expect(gw.postedMessages).toHaveLength(1);
+    expect(gw.postedMessages[0]?.sessionId).toBe(IDS.agentA2);
+    expect(gw.postedMessages[0]?.text).toContain(`[swarm from=${IDS.agentA1} msg=${sent.messageId}]\nExported /api/oauth/callback.`);
   });
 
   it('delivers cross-workstream and intra-workstream DMs directly in one hop', async () => {
-    const { gw, svc } = setup();
+    const { gw, svc } = setup({ enableBoards: false });
     gw.addMessage(IDS.wsB, {
       id: 'human-1',
       role: 'user',
@@ -129,15 +100,14 @@ describe('SwarmMessagingService', () => {
     expect(ownLead.deliveries[0]?.status).toBe('delivered');
   });
 
-  it('rejects dm:* channel if caller is not a participant', async () => {
-    const { svc } = setup();
-    const foreignDm = dmChannelId(IDS.wsB, IDS.agentB1);
+  it('rejects non-board targets on readMessages and invalid targets on sendMessage', async () => {
+    const { svc } = setup({ enableBoards: true });
     await expect(
-      svc.sendMessage({ callerId: IDS.agentA1, to: foreignDm, body: 'sneak' })
-    ).rejects.toThrow(/not a participant/);
+      svc.sendMessage({ callerId: IDS.agentA1, to: `dm:${IDS.wsB}:${IDS.agentB1}`, body: 'nope' })
+    ).rejects.toThrow(/Invalid target/);
     await expect(
-      svc.readMessages({ callerId: IDS.agentA1, target: foreignDm })
-    ).rejects.toThrow(/not a participant/);
+      svc.readMessages({ callerId: IDS.agentA1, target: IDS.agentA2 })
+    ).rejects.toThrow(/Invalid target/);
   });
 
   it('board pub/sub wakes only wake subscribers, keeps passive readers quiet, and auto-subscribes thread participants', async () => {

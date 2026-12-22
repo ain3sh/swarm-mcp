@@ -37,14 +37,13 @@ function callWithCaller(
 }
 
 describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta.assemblySessionId)', () => {
-  it('registers 5 core tools when SWARM_BOARDS=0 with readOnlyHint annotations and outputSchema', async () => {
+  it('registers 4 core tools when SWARM_BOARDS=0 with tight DM schema, readOnlyHint annotations, and outputSchema', async () => {
     const { client, close } = await connectTestClient(false);
     try {
       const listed = await client.listTools();
       const names = listed.tools.map((t) => t.name).sort();
       expect(names).toEqual([
         'discover',
-        'read_messages',
         'read_session',
         'search_sessions',
         'send_message',
@@ -53,8 +52,11 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
       expect(byName.get('discover')?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get('search_sessions')?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get('read_session')?.annotations?.readOnlyHint).toBe(true);
-      expect(byName.get('read_messages')?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get('send_message')?.annotations?.readOnlyHint).toBe(false);
+      const sendProps = Object.keys(
+        (byName.get('send_message')?.inputSchema as { properties?: Record<string, unknown> })?.properties ?? {}
+      ).sort();
+      expect(sendProps).toEqual(['body', 'to']);
       // Every tool declares structured outputSchema for typed Script clients
       for (const tool of listed.tools) {
         expect(tool.outputSchema).toBeDefined();
@@ -116,7 +118,7 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
     try {
       const listed = await client.listTools();
       expect(listed.tools.map((t) => t.name)).toEqual(
-        expect.arrayContaining(['subscribe_channel', 'unsubscribe_channel', 'list_channels'])
+        expect.arrayContaining(['read_messages', 'subscribe_channel', 'unsubscribe_channel', 'list_channels'])
       );
 
       const wsBoard = workstreamChannelId(IDS.wsA);

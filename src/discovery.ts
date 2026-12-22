@@ -19,7 +19,6 @@ export type PeerRelationship =
   | 'orchestrator'
   | 'sibling_agent'
   | 'own_agent'
-  | 'own_task'
   | 'workstream_orchestrator'
   | 'running_session'
   | 'session';
@@ -69,8 +68,7 @@ const RELATIONSHIP_PRIORITY: Record<PeerRelationship, number> = {
   orchestrator: 0,
   own_agent: 1,
   sibling_agent: 1,
-  own_task: 2,
-  workstream_orchestrator: 3,
+  workstream_orchestrator: 2,
   running_session: 4,
   session: 5,
 };

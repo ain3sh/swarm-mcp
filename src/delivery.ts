@@ -3,65 +3,30 @@ import type { ChannelId, DeliveryReceipt, SessionIdentity } from './types.js';
 
 export interface DeliverInput {
   messageId: string;
-  channelId: ChannelId;
+  channelId?: ChannelId;
   threadId?: string;
   sender: SessionIdentity;
   recipient: SessionIdentity;
   body: string;
-  expectReply: boolean;
 }
-
-export interface ParsedSwarmEnvelope {
-  channelId: string;
-  threadId?: string;
-  fromSessionId: string;
-  messageId?: string;
-  expectReply: boolean;
-  body: string;
-}
-
-const ENVELOPE_RE =
-  /^\[swarm\s+channel=([^\s\]]+)(?:\s+thread=([^\s\]]+))?\s+from=([^\s\]]+)(?:\s+msg=([^\s\]]+))?\]\n/;
-const NO_REPLY_PREFIX = '[No reply needed]\n';
 
 /**
- * Formats a concise, unambiguous header so the recipient knows the exact sender,
- * channel, and thread ID needed to reply via `send_message`.
+ * Formats a concise, unambiguous header so the recipient knows the exact sender
+ * (and board channel/thread, if posted to a board) needed to reply via `send_message`.
  */
 export function formatSwarmEnvelope(input: {
-  channelId: ChannelId;
+  channelId?: ChannelId;
   threadId?: string;
   senderId: string;
   messageId: string;
   body: string;
-  expectReply: boolean;
 }): string {
-  const parts = [`channel=${input.channelId}`];
+  const parts: string[] = [];
+  if (input.channelId) parts.push(`channel=${input.channelId}`);
   if (input.threadId) parts.push(`thread=${input.threadId}`);
   parts.push(`from=${input.senderId}`);
   parts.push(`msg=${input.messageId}`);
-  const header = `[swarm ${parts.join(' ')}]\n`;
-  const hint = input.expectReply ? '' : NO_REPLY_PREFIX;
-  return `${header}${hint}${input.body}`;
-}
-
-export function parseSwarmEnvelope(text: string): ParsedSwarmEnvelope | null {
-  const match = ENVELOPE_RE.exec(text);
-  if (!match) return null;
-  let rest = text.slice(match[0].length);
-  let expectReply = true;
-  if (rest.startsWith(NO_REPLY_PREFIX)) {
-    expectReply = false;
-    rest = rest.slice(NO_REPLY_PREFIX.length);
-  }
-  return {
-    channelId: match[1]!,
-    ...(match[2] ? { threadId: match[2] } : {}),
-    fromSessionId: match[3]!,
-    ...(match[4] ? { messageId: match[4] } : {}),
-    expectReply,
-    body: rest,
-  };
+  return `[swarm ${parts.join(' ')}]\n${input.body}`;
 }
 
 function sanitizeTitle(title: string): string {
@@ -74,7 +39,7 @@ function sanitizeTitle(title: string): string {
  * Maps a swarm sender onto Factory Public API's `PostMessageRequestBody.sender`.
  * Uses `kind: 'orchestrator'` ONLY when an orchestrator talks down to its own
  * workstream agent (since `[From orchestrator]` has no title field). All other
- * flows (peer SpawnAgent, cross-workstream orchestrator, Task -> owner) use
+ * flows (peer SpawnAgent, cross-workstream orchestrator, plain session) use
  * `kind: 'agent'` with an explicit label so the recipient never confuses who spoke.
  */
 export function buildApiSender(
@@ -91,11 +56,9 @@ export function buildApiSender(
   const rolePrefix =
     sender.kind === 'orchestrator'
       ? 'workstream'
-      : sender.kind === 'task'
-        ? 'task'
-        : sender.kind === 'agent'
-          ? 'peer'
-          : 'session';
+      : sender.kind === 'agent'
+        ? 'peer'
+        : 'session';
   return {
     kind: 'agent',
     title: sanitizeTitle(`${rolePrefix}: ${sender.title}`),
@@ -110,12 +73,11 @@ export class DeliverySink {
     const attemptedAt = Date.now();
     try {
       const text = formatSwarmEnvelope({
-        channelId: input.channelId,
+        ...(input.channelId ? { channelId: input.channelId } : {}),
         ...(input.threadId ? { threadId: input.threadId } : {}),
         senderId: input.sender.sessionId,
         messageId: input.messageId,
         body: input.body,
-        expectReply: input.expectReply,
       });
 
       const response = await this.gateway.postMessage({

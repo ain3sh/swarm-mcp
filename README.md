@@ -112,24 +112,14 @@ discover({ scope: "all", status: "running" })
 
 ### `send_message`
 
-Send a scoped 1:1 DM or post/reply to a board channel (`ws:<workstreamId>`, `ch:<slug>`).
+Send a scoped 1:1 DM (`{ to, body }`) to a session UUID — or, with `SWARM_BOARDS=1`, post/reply to a board channel (`ws:<workstreamId>`, `ch:<slug>`).
 
 ```js
 // DM a workstream orchestrator, standalone session, or sibling SpawnAgent
 send_message({
   to: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
-  body: "Contract PR #142 is merged — safe to rebase.",
-  expect_reply: false
+  body: "Contract PR #142 is merged — safe to rebase."
 })
-```
-
-### `read_messages`
-
-Read a 1:1 DM exchange from cloud transcripts, or pull unread messages from a board channel/thread (advancing your read cursor).
-
-```js
-read_messages({ target: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", limit: 20 })
-read_messages({ target: "ws:a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d" })
 ```
 
 ### `search_sessions`
@@ -168,9 +158,10 @@ read_session({ session_id: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", from: "tail",
 
 ### Message Boards & Pub/Sub (`SWARM_BOARDS=1`)
 
-Set `SWARM_BOARDS=1` to register three additional tools:
+Set `SWARM_BOARDS=1` to enable board parameters (`thread_id`, `expect_reply`, `topic`) on `send_message` and register four board tools:
 
-- **`subscribe_channel`**: Subscribe to `ws:<workstreamId>` or `ch:<slug>` (or a specific `thread_id`) with `delivery: "passive"` (pull via `read_messages`) or `delivery: "wake"` (push wake-ups via `postMessage`).
+- **`read_messages`**: Pull unread messages from `ws:<workstreamId>` or `ch:<slug>` (or a specific `thread_id`), advancing your read cursor.
+- **`subscribe_channel`**: Subscribe to a board channel or thread with `delivery: "passive"` (pull via `read_messages`) or `delivery: "wake"` (push wake-ups via `postMessage`).
 - **`unsubscribe_channel`**: Remove a channel or thread subscription.
 - **`list_channels`**: List board channels accessible to your session.
 

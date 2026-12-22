@@ -31,15 +31,13 @@ export interface SessionIdentity {
 }
 
 /**
- * Canonical channel address grammar:
- * - `dm:<minSessionId>:<maxSessionId>` (1:1 DM between two sessions)
+ * Canonical board channel address grammar:
  * - `ws:<workstreamId>` (workstream-scoped message board / blackboard)
  * - `ch:<slug>` (named topic / pub-sub channel)
  */
-export type ChannelId = `dm:${string}:${string}` | `ws:${string}` | `ch:${string}`;
+export type ChannelId = `ws:${string}` | `ch:${string}`;
 
 export type ParsedChannel =
-  | { kind: 'dm'; id: `dm:${string}:${string}`; participants: readonly [string, string] }
   | { kind: 'ws'; id: `ws:${string}`; workstreamId: string }
   | { kind: 'ch'; id: `ch:${string}`; slug: string };
 
@@ -48,13 +46,6 @@ const TOPIC_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 export function isUuid(value: string): boolean {
   return UUID_RE.test(value);
-}
-
-export function dmChannelId(a: string, b: string): `dm:${string}:${string}` {
-  const [first, second] = a.toLowerCase() <= b.toLowerCase()
-    ? [a.toLowerCase(), b.toLowerCase()]
-    : [b.toLowerCase(), a.toLowerCase()];
-  return `dm:${first}:${second}`;
 }
 
 export function workstreamChannelId(workstreamId: string): `ws:${string}` {
@@ -72,15 +63,6 @@ export function topicChannelId(slug: string): `ch:${string}` {
 }
 
 export function parseChannelId(raw: string): ParsedChannel | null {
-  if (raw.startsWith('dm:')) {
-    const parts = raw.slice(3).split(':');
-    if (parts.length !== 2 || !parts[0] || !parts[1] || !isUuid(parts[0]) || !isUuid(parts[1])) {
-      return null;
-    }
-    const id = dmChannelId(parts[0], parts[1]);
-    const [a, b] = id.slice(3).split(':') as [string, string];
-    return { kind: 'dm', id, participants: [a, b] };
-  }
   if (raw.startsWith('ws:')) {
     const wsId = raw.slice(3).toLowerCase();
     if (!isUuid(wsId)) return null;

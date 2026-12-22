@@ -2,7 +2,7 @@
 
 Keep each layer cleanly separated:
 
-- `src/types.ts`: canonical vocabulary for `SessionIdentity`, channel IDs (`dm:<a>:<b>`, `ws:<workstreamId>`, `ch:<slug>`), board/subscription records, and env config.
+- `src/types.ts`: canonical vocabulary for `SessionIdentity`, board channel IDs (`ws:<workstreamId>`, `ch:<slug>`), board/subscription records, and env config.
 - `src/factory-client.ts`: sole boundary to `@factory/droid-sdk` (`/api/v0/` and Context Spaces). Keep SDK calls behind `FactoryGateway` so every service stays testable without network I/O.
 - `src/identity.ts` and `src/policy.ts`: session classification (`task`, `agent`, `orchestrator`, `session`) and pure messaging authorization (`authorize`): no messaging for `task`, intra-workstream only for `agent`, and orchestrator/`session` parity (workstream orchestrators + regular sessions, never foreign `agent`s or `task`s). Discovery is unrestricted.
 - `src/board.ts`, `src/delivery.ts`, `src/messaging.ts`: zero-hosting Context Spaces CAS board store, `[swarm ...]` envelope + sender role attribution, and unified DM/board messaging.

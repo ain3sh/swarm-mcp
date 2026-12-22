@@ -66,7 +66,6 @@ const discoveredPeerSchema = z.object({
     'orchestrator',
     'sibling_agent',
     'own_agent',
-    'own_task',
     'workstream_orchestrator',
     'running_session',
     'session',
@@ -148,7 +147,7 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
   const identity = new IdentityResolver(gateway);
   const boardStore = deps.boardStore ?? new ContextSpaceBoardStore(gateway);
   const delivery = new DeliverySink(gateway);
-  const messaging = new SwarmMessagingService(gateway, identity, boardStore, delivery, config);
+  const messaging = new SwarmMessagingService(identity, boardStore, delivery, config);
   const discovery = new SwarmDiscoveryService(gateway, identity, config);
   const search = new SwarmSearchService(gateway, identity);
 
@@ -231,133 +230,103 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
   );
 
   // 2. send_message
-  server.registerTool(
-    'send_message',
-    {
-      title: 'Send Swarm Message',
-      description: config.enableBoards
-        ? 'Send a direct message to a session UUID or post to a board channel (`ws:<workstreamId>` or `ch:<slug>`). SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents).'
-        : 'Send a direct message to a session UUID. SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents). Task subagents cannot send messages.',
-      inputSchema: z
-        .object({
-          to: z
-            .string()
-            .trim()
-            .min(1)
-            .describe(
-              config.enableBoards
-                ? 'Target session UUID, `ws:<workstreamId>`, or `ch:<slug>`.'
-                : 'Target session UUID (find via `discover` or `search_sessions`).'
-            ),
-          body: z.string().min(1).max(32_000).describe('Message body.'),
-          thread_id: z
-            .string()
-            .trim()
-            .min(1)
-            .optional()
-            .describe('Root message ID to reply inside an existing thread.'),
-          expect_reply: z
-            .boolean()
-            .optional()
-            .describe('Default true. Set false for FYI/status updates.'),
-          topic: z
-            .string()
-            .trim()
-            .min(1)
-            .max(200)
-            .optional()
-            .describe('Short topic description when creating a board channel.'),
-        })
-        .strict(),
-      outputSchema: z.object({
-        messageId: z.string(),
-        channelId: z.string(),
-        threadId: z.string().optional(),
-        seq: z.number().optional(),
-        deliveries: z.array(deliveryReceiptSchema),
-      }),
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
-    },
-    async (args, extra) => {
-      try {
-        const callerId = extractCallerSessionId(extra as { _meta?: Record<string, unknown> });
-        const result = await messaging.sendMessage({
-          callerId,
-          to: args.to,
-          body: args.body,
-          ...(args.thread_id !== undefined ? { threadId: args.thread_id } : {}),
-          ...(args.expect_reply !== undefined ? { expectReply: args.expect_reply } : {}),
-          ...(args.topic !== undefined ? { topic: args.topic } : {}),
-        });
-        return structuredResult(result as unknown as Record<string, unknown>);
-      } catch (err) {
-        return errorResult(err);
-      }
-    }
-  );
+  const sendMessageOutputSchema = z.object({
+    messageId: z.string(),
+    channelId: z.string().optional(),
+    threadId: z.string().optional(),
+    seq: z.number().optional(),
+    deliveries: z.array(deliveryReceiptSchema),
+  });
 
-  // 3. read_messages
-  server.registerTool(
-    'read_messages',
-    {
-      title: 'Read Swarm Messages',
-      description: config.enableBoards
-        ? 'Read recent direct messages with a peer session UUID, or pull new messages from a board channel/thread (advancing your cursor).'
-        : 'Read recent direct messages exchanged with a peer session UUID.',
-      inputSchema: z
-        .object({
-          target: z
-            .string()
-            .trim()
-            .min(1)
-            .describe(
-              config.enableBoards
-                ? 'Peer session UUID, `dm:<a>:<b>`, `ws:<workstreamId>`, or `ch:<slug>`.'
-                : 'Peer session UUID.'
-            ),
-          thread_id: z.string().trim().min(1).optional().describe('Filter to a specific thread root ID.'),
-          after_seq: z
-            .number()
-            .int()
-            .min(0)
-            .optional()
-            .describe('Board channels only: return messages with seq > after_seq (defaults to your cursor).'),
-          limit: z.number().int().min(1).max(100).optional().describe('Max messages to return (default 30).'),
-        })
-        .strict(),
-      outputSchema: z.object({
-        channelId: z.string(),
-        messages: z.array(
-          z.object({
-            id: z.string(),
-            seq: z.number().optional(),
-            threadId: z.string().optional(),
-            senderId: z.string(),
-            senderLabel: z.string(),
-            body: z.string(),
-            createdAt: z.number(),
+  if (config.enableBoards) {
+    server.registerTool(
+      'send_message',
+      {
+        title: 'Send Swarm Message',
+        description:
+          'Send a direct message to a session UUID or post to a board channel (`ws:<workstreamId>` or `ch:<slug>`). SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents).',
+        inputSchema: z
+          .object({
+            to: z
+              .string()
+              .trim()
+              .min(1)
+              .describe('Target session UUID, `ws:<workstreamId>`, or `ch:<slug>`.'),
+            body: z.string().min(1).max(32_000).describe('Message body.'),
+            thread_id: z
+              .string()
+              .trim()
+              .min(1)
+              .optional()
+              .describe('Board channels only: root message ID to reply inside an existing thread.'),
+            expect_reply: z
+              .boolean()
+              .optional()
+              .describe('Board channels only: default true (auto-subscribes you to thread replies).'),
+            topic: z
+              .string()
+              .trim()
+              .min(1)
+              .max(200)
+              .optional()
+              .describe('Board channels only: short topic description when creating a channel.'),
           })
-        ),
-        cursorSeq: z.number().optional(),
-      }),
-      annotations: { readOnlyHint: true, openWorldHint: true },
-    },
-    async (args, extra) => {
-      try {
-        const callerId = extractCallerSessionId(extra as { _meta?: Record<string, unknown> });
-        const result = await messaging.readMessages({
-          callerId,
-          target: args.target,
-          ...(args.thread_id !== undefined ? { threadId: args.thread_id } : {}),
-          ...(args.after_seq !== undefined ? { afterSeq: args.after_seq } : {}),
-          ...(args.limit !== undefined ? { limit: args.limit } : {}),
-        });
-        return structuredResult(result as unknown as Record<string, unknown>);
-      } catch (err) {
-        return errorResult(err);
+          .strict(),
+        outputSchema: sendMessageOutputSchema,
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+      },
+      async (args, extra) => {
+        try {
+          const callerId = extractCallerSessionId(extra as { _meta?: Record<string, unknown> });
+          const result = await messaging.sendMessage({
+            callerId,
+            to: args.to,
+            body: args.body,
+            ...(args.thread_id !== undefined ? { threadId: args.thread_id } : {}),
+            ...(args.expect_reply !== undefined ? { expectReply: args.expect_reply } : {}),
+            ...(args.topic !== undefined ? { topic: args.topic } : {}),
+          });
+          return structuredResult(result as unknown as Record<string, unknown>);
+        } catch (err) {
+          return errorResult(err);
+        }
       }
-    }
-  );
+    );
+  } else {
+    server.registerTool(
+      'send_message',
+      {
+        title: 'Send Swarm Message',
+        description:
+          'Send a direct message to a session UUID. SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents). Task subagents cannot send messages.',
+        inputSchema: z
+          .object({
+            to: z
+              .string()
+              .trim()
+              .min(1)
+              .describe('Target session UUID (find via `discover` or `search_sessions`).'),
+            body: z.string().min(1).max(32_000).describe('Message body.'),
+          })
+          .strict(),
+        outputSchema: sendMessageOutputSchema,
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+      },
+      async (args, extra) => {
+        try {
+          const callerId = extractCallerSessionId(extra as { _meta?: Record<string, unknown> });
+          const result = await messaging.sendMessage({
+            callerId,
+            to: args.to,
+            body: args.body,
+          });
+          return structuredResult(result as unknown as Record<string, unknown>);
+        } catch (err) {
+          return errorResult(err);
+        }
+      }
+    );
+  }
 
   // 4. search_sessions
   server.registerTool(
@@ -547,6 +516,63 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
 
   // Board / pub-sub tools registered only when SWARM_BOARDS=1.
   if (config.enableBoards) {
+    server.registerTool(
+      'read_messages',
+      {
+        title: 'Read Board Messages',
+        description:
+          'Pull new messages from a board channel (`ws:<workstreamId>` or `ch:<slug>`) or thread, advancing your read cursor.',
+        inputSchema: z
+          .object({
+            target: z
+              .string()
+              .trim()
+              .min(1)
+              .describe('Board channel ID: `ws:<workstreamId>` or `ch:<slug>`.'),
+            thread_id: z.string().trim().min(1).optional().describe('Filter to a specific thread root ID.'),
+            after_seq: z
+              .number()
+              .int()
+              .min(0)
+              .optional()
+              .describe('Return messages with seq > after_seq (defaults to your subscription cursor).'),
+            limit: z.number().int().min(1).max(100).optional().describe('Max messages to return (default 30).'),
+          })
+          .strict(),
+        outputSchema: z.object({
+          channelId: z.string(),
+          messages: z.array(
+            z.object({
+              id: z.string(),
+              seq: z.number(),
+              threadId: z.string().optional(),
+              senderId: z.string(),
+              senderLabel: z.string(),
+              body: z.string(),
+              createdAt: z.number(),
+            })
+          ),
+          cursorSeq: z.number(),
+        }),
+        annotations: { readOnlyHint: true, openWorldHint: true },
+      },
+      async (args, extra) => {
+        try {
+          const callerId = extractCallerSessionId(extra as { _meta?: Record<string, unknown> });
+          const result = await messaging.readMessages({
+            callerId,
+            target: args.target,
+            ...(args.thread_id !== undefined ? { threadId: args.thread_id } : {}),
+            ...(args.after_seq !== undefined ? { afterSeq: args.after_seq } : {}),
+            ...(args.limit !== undefined ? { limit: args.limit } : {}),
+          });
+          return structuredResult(result as unknown as Record<string, unknown>);
+        } catch (err) {
+          return errorResult(err);
+        }
+      }
+    );
+
     server.registerTool(
       'subscribe_channel',
       {

@@ -1,12 +1,10 @@
 import { randomUUID } from 'node:crypto';
 
 import { resolveEffectiveSubscribers, type BoardStore } from './board.js';
-import { parseSwarmEnvelope, type DeliverySink } from './delivery.js';
-import type { FactoryGateway, RawMessage } from './factory-client.js';
+import type { DeliverySink } from './delivery.js';
 import type { IdentityResolver } from './identity.js';
 import { authorize } from './policy.js';
 import {
-  dmChannelId,
   isUuid,
   parseChannelId,
   type BoardMessage,
@@ -21,7 +19,7 @@ import {
 
 export interface SendMessageInput {
   callerId: string;
-  /** Target session UUID (DM under Rules 0/1/2) or channel ID (`ws:<id>` / `ch:<slug>`). */
+  /** Target session UUID (1:1 DM) or board channel ID (`ws:<id>` / `ch:<slug>`). */
   to: string;
   body: string;
   threadId?: string;
@@ -31,7 +29,7 @@ export interface SendMessageInput {
 
 export interface SendMessageOutput {
   messageId: string;
-  channelId: ChannelId;
+  channelId?: ChannelId;
   threadId?: string;
   seq?: number;
   deliveries: DeliveryReceipt[];
@@ -39,7 +37,7 @@ export interface SendMessageOutput {
 
 export interface ReadMessagesInput {
   callerId: string;
-  /** Peer session UUID or channel ID (`ws:<id>` / `ch:<slug>` / `dm:<a>:<b>`). */
+  /** Board channel ID (`ws:<id>` or `ch:<slug>`). */
   target: string;
   threadId?: string;
   afterSeq?: number;
@@ -50,14 +48,14 @@ export interface ReadMessagesOutput {
   channelId: ChannelId;
   messages: Array<{
     id: string;
-    seq?: number;
+    seq: number;
     threadId?: string;
     senderId: string;
     senderLabel: string;
     body: string;
     createdAt: number;
   }>;
-  cursorSeq?: number;
+  cursorSeq: number;
 }
 
 export interface SubscribeChannelInput {
@@ -68,21 +66,12 @@ export interface SubscribeChannelInput {
   topic?: string;
 }
 
-function extractMessageText(msg: RawMessage): string {
-  return msg.content
-    .filter((b) => b.type === 'text' && typeof b.text === 'string')
-    .map((b) => b.text!)
-    .join('\n')
-    .trim();
-}
-
 function senderLabelFor(session: SessionIdentity): string {
   return `${session.kind}:${session.title}`;
 }
 
 export class SwarmMessagingService {
   constructor(
-    private readonly gateway: FactoryGateway,
     private readonly identity: IdentityResolver,
     private readonly boardStore: BoardStore,
     private readonly delivery: DeliverySink,
@@ -104,54 +93,36 @@ export class SwarmMessagingService {
 
   async sendMessage(input: SendMessageInput): Promise<SendMessageOutput> {
     const caller = await this.identity.resolveRequired(input.callerId, 'Caller');
-    const expectReply = input.expectReply ?? true;
     const rawTarget = input.to.trim();
 
-    // Case 1: Session UUID -> 1:1 DM channel governed by Rules 0 / 1 / 2.
+    // Case 1: Session UUID -> 1:1 DM.
     if (isUuid(rawTarget)) {
       const peer = await this.identity.resolveRequired(rawTarget, 'Recipient');
       const decision = authorize(caller, 'post', { kind: 'dm', peer }, this.policyConfig);
       if (!decision.allowed) {
         throw new Error(`Policy denied: ${decision.reason}`);
       }
-      const channelId = dmChannelId(caller.sessionId, peer.sessionId);
       const messageId = randomUUID();
-      const threadId = input.threadId ?? messageId;
       const receipt = await this.delivery.deliver({
         messageId,
-        channelId,
-        threadId,
         sender: caller,
         recipient: peer,
         body: input.body,
-        expectReply,
       });
       return {
         messageId,
-        channelId,
-        threadId,
         deliveries: [receipt],
       };
     }
 
-    // Case 2: Canonical channel ID (`ws:<id>` or `ch:<slug>`).
+    // Case 2: Board channel ID (`ws:<id>` or `ch:<slug>`).
     const parsed = parseChannelId(rawTarget);
     if (!parsed) {
       throw new Error(
-        `Invalid target "${input.to}". Provide a recipient session UUID, ws:<workstreamId>, or ch:<topic>.`
+        this.policyConfig.enableBoards
+          ? `Invalid target "${input.to}". Provide a recipient session UUID, ws:<workstreamId>, or ch:<topic>.`
+          : `Invalid target "${input.to}". Provide a recipient session UUID.`
       );
-    }
-
-    if (parsed.kind === 'dm') {
-      const callerLower = caller.sessionId.toLowerCase();
-      if (!parsed.participants.includes(callerLower)) {
-        throw new Error(`Policy denied: caller ${caller.sessionId} is not a participant of ${parsed.id}.`);
-      }
-      const other = parsed.participants.find((id) => id !== callerLower);
-      if (!other) {
-        throw new Error('Cannot send to a DM channel with yourself.');
-      }
-      return this.sendMessage({ ...input, to: other });
     }
 
     const decision = authorize(
@@ -166,6 +137,7 @@ export class SwarmMessagingService {
       throw new Error(`Policy denied: ${decision.reason}`);
     }
 
+    const expectReply = input.expectReply ?? true;
     const spaceIdHint = await this.resolveSpaceHintForChannel(parsed.id, caller);
     const stored: BoardMessage = await this.boardStore.appendMessage({
       channelId: parsed.id,
@@ -215,8 +187,7 @@ export class SwarmMessagingService {
             sender: caller,
             recipient,
             body: stored.body,
-            expectReply,
-              });
+          });
         })
       )
     ).filter((r): r is DeliveryReceipt => r !== null);
@@ -235,73 +206,10 @@ export class SwarmMessagingService {
     const rawTarget = input.target.trim();
     const limit = Math.min(Math.max(input.limit ?? 30, 1), 100);
 
-    // Peer session UUID or dm:* channel -> read DM exchange from cloud transcripts.
-    let dmPeerId: string | undefined;
-    if (isUuid(rawTarget)) {
-      dmPeerId = rawTarget;
-    } else {
-      const parsed = parseChannelId(rawTarget);
-      if (parsed?.kind === 'dm') {
-        const callerLower = caller.sessionId.toLowerCase();
-        if (!parsed.participants.includes(callerLower)) {
-          throw new Error(`Policy denied: caller ${caller.sessionId} is not a participant of ${parsed.id}.`);
-        }
-        dmPeerId = parsed.participants.find((id) => id !== callerLower);
-      }
-    }
-
-    if (dmPeerId) {
-      const peer = await this.identity.resolveRequired(dmPeerId, 'Peer');
-      const decision = authorize(caller, 'read', { kind: 'dm', peer }, this.policyConfig);
-      if (!decision.allowed) {
-        throw new Error(`Policy denied: ${decision.reason}`);
-      }
-      const channelId = dmChannelId(caller.sessionId, peer.sessionId);
-      const [callerPage, peerPage] = await Promise.all([
-        this.gateway.getMessages(caller.sessionId, { role: 'user', limit: 100 }),
-        this.gateway.getMessages(peer.sessionId, { role: 'user', limit: 100 }),
-      ]);
-
-      const collected: ReadMessagesOutput['messages'] = [];
-      const seen = new Set<string>();
-      const ingest = (msgs: RawMessage[], expectedSender: SessionIdentity) => {
-        for (const msg of msgs) {
-          const text = extractMessageText(msg);
-          const env = parseSwarmEnvelope(text);
-          const fromMatches =
-            env?.fromSessionId.toLowerCase() === expectedSender.sessionId.toLowerCase() ||
-            msg.sender?.sessionId?.toLowerCase() === expectedSender.sessionId.toLowerCase();
-          if (!fromMatches) continue;
-          if (env && env.channelId.toLowerCase() !== channelId.toLowerCase()) continue;
-          if (input.threadId && env?.threadId !== input.threadId) continue;
-          const dedupeKey = env?.messageId ?? msg.id;
-          if (seen.has(dedupeKey)) continue;
-          seen.add(dedupeKey);
-          collected.push({
-            id: dedupeKey,
-            ...(env?.threadId ? { threadId: env.threadId } : {}),
-            senderId: expectedSender.sessionId,
-            senderLabel: senderLabelFor(expectedSender),
-            body: env ? env.body : text,
-            createdAt: msg.createdAt ?? 0,
-          });
-        }
-      };
-
-      ingest(callerPage.messages, peer);
-      ingest(peerPage.messages, caller);
-      collected.sort((a, b) => a.createdAt - b.createdAt);
-      return {
-        channelId,
-        messages: collected.slice(-limit),
-      };
-    }
-
-    // Channel board read (`ws:*` or `ch:*`).
     const parsed = parseChannelId(rawTarget);
-    if (!parsed || parsed.kind === 'dm') {
+    if (!parsed) {
       throw new Error(
-        `Invalid target "${input.target}". Provide a peer session UUID, ws:<workstreamId>, or ch:<topic>.`
+        `Invalid target "${input.target}". Provide a board channel ID: ws:<workstreamId> or ch:<topic>.`
       );
     }
     const decision = authorize(
@@ -360,7 +268,7 @@ export class SwarmMessagingService {
   async subscribeChannel(input: SubscribeChannelInput): Promise<Subscription> {
     const caller = await this.identity.resolveRequired(input.callerId, 'Caller');
     const parsed = parseChannelId(input.channel.trim());
-    if (!parsed || parsed.kind === 'dm') {
+    if (!parsed) {
       throw new Error(`Invalid channel "${input.channel}". Use ws:<workstreamId> or ch:<topic>.`);
     }
     const decision = authorize(
@@ -392,7 +300,7 @@ export class SwarmMessagingService {
   ): Promise<boolean> {
     const caller = await this.identity.resolveRequired(callerId, 'Caller');
     const parsed = parseChannelId(channel.trim());
-    if (!parsed || parsed.kind === 'dm') {
+    if (!parsed) {
       throw new Error(`Invalid channel "${channel}". Use ws:<workstreamId> or ch:<topic>.`);
     }
     const spaceIdHint = await this.resolveSpaceHintForChannel(parsed.id, caller);
@@ -413,7 +321,7 @@ export class SwarmMessagingService {
     const all = await this.boardStore.listChannels({ spaceIds });
     return all.filter((ch) => {
       const parsed = parseChannelId(ch.id);
-      if (!parsed || parsed.kind === 'dm') return false;
+      if (!parsed) return false;
       const decision = authorize(
         caller,
         'read',
