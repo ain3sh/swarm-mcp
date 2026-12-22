@@ -94,6 +94,30 @@ export function parseChannelId(raw: string): ParsedChannel | null {
   return null;
 }
 
+const ARTIFACT_PRIORITY = (a: SessionArtifact): number => {
+  const k = a.kind.toLowerCase();
+  const u = a.url.toLowerCase();
+  if (k.includes('pull_request') || k.includes('pr') || u.includes('/pull/')) return 0;
+  if (k === 'issue') return 1;
+  if (k === 'document') return 2;
+  return 3;
+};
+
+/**
+ * Returns at most `maxItems` highest-signal artifacts (PRs first, then issues, then docs/links)
+ * so artifact-heavy workstreams don't bloat tool responses.
+ */
+export function compactArtifacts(
+  artifacts: readonly SessionArtifact[],
+  maxItems = 8
+): { artifacts: SessionArtifact[]; artifactCount: number } {
+  if (artifacts.length <= maxItems) {
+    return { artifacts: [...artifacts], artifactCount: artifacts.length };
+  }
+  const sorted = [...artifacts].sort((a, b) => ARTIFACT_PRIORITY(a) - ARTIFACT_PRIORITY(b));
+  return { artifacts: sorted.slice(0, maxItems), artifactCount: artifacts.length };
+}
+
 export type DeliveryMode = 'passive' | 'wake';
 
 export interface ChannelRecord {
@@ -162,10 +186,6 @@ export type PolicyDecision =
   | { allowed: false; reason: string };
 
 export interface SwarmPolicyConfig {
-  /** Allow orchestrators to message any running session (Rule 2 extension). */
-  allowRunningSessions: boolean;
-  /** Allow plain non-workstream sessions to send messages. */
-  allowPlainSessions: boolean;
   /** Enable ws:* and ch:* message boards, threads, and pub/sub tools. */
   enableBoards: boolean;
 }
@@ -191,8 +211,6 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv = process.env): SwarmCo
   return {
     apiKey,
     ...(baseUrl ? { baseUrl } : {}),
-    allowRunningSessions: env.SWARM_ALLOW_RUNNING_SESSIONS === '1' || env.SWARM_ALLOW_RUNNING_SESSIONS === 'true',
-    allowPlainSessions: env.SWARM_ALLOW_PLAIN_SESSIONS === '1' || env.SWARM_ALLOW_PLAIN_SESSIONS === 'true',
     enableBoards: env.SWARM_BOARDS === '1' || env.SWARM_BOARDS === 'true',
     boardSpaceName: env.SWARM_BOARD_SPACE_NAME?.trim() || 'swarm-boards',
     ...(fallbackSessionId ? { fallbackSessionId } : {}),

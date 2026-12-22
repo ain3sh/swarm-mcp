@@ -7,7 +7,7 @@ import { SwarmDiscoveryService } from './discovery.js';
 import { SdkFactoryGateway, type FactoryGateway } from './factory-client.js';
 import { IdentityResolver } from './identity.js';
 import { SwarmMessagingService } from './messaging.js';
-import { SwarmSearchService } from './search.js';
+import { SwarmSearchService, type ReadSessionOutput } from './search.js';
 import type { SwarmConfig } from './types.js';
 
 export interface SwarmServerDependencies {
@@ -25,6 +25,77 @@ export interface SwarmRuntime {
   discovery: SwarmDiscoveryService;
   search: SwarmSearchService;
 }
+
+const sessionKindSchema = z.enum(['task', 'agent', 'orchestrator', 'session']);
+const sessionStatusSchema = z.enum(['idle', 'pending', 'running']);
+
+const artifactSchema = z.object({
+  id: z.string(),
+  url: z.string(),
+  title: z.string().optional(),
+  kind: z.string(),
+  provider: z.string().optional(),
+});
+
+const deliveryReceiptSchema = z.union([
+  z.object({
+    messageId: z.string(),
+    recipientId: z.string(),
+    status: z.literal('delivered'),
+    droidMessageId: z.string(),
+    recipientStatus: sessionStatusSchema.optional(),
+    attemptedAt: z.number(),
+  }),
+  z.object({
+    messageId: z.string(),
+    recipientId: z.string(),
+    status: z.literal('skipped_driven_directly'),
+    reason: z.string(),
+    attemptedAt: z.number(),
+  }),
+  z.object({
+    messageId: z.string(),
+    recipientId: z.string(),
+    status: z.literal('failed'),
+    error: z.string(),
+    attemptedAt: z.number(),
+  }),
+]);
+
+const discoveredPeerSchema = z.object({
+  sessionId: z.string(),
+  kind: sessionKindSchema,
+  title: z.string(),
+  status: sessionStatusSchema,
+  workstreamId: z.string().optional(),
+  relationship: z.enum([
+    'owner',
+    'orchestrator',
+    'sibling_agent',
+    'own_agent',
+    'own_task',
+    'workstream_orchestrator',
+    'running_session',
+    'session',
+  ]),
+  canMessage: z.boolean(),
+  archived: z.boolean(),
+  preview: z.string().optional(),
+  attention: z.string().optional(),
+  needsActionCount: z.number().optional(),
+  artifacts: z.array(artifactSchema),
+  artifactCount: z.number(),
+  updatedAt: z.number(),
+});
+
+const subscriptionSchema = z.object({
+  channelId: z.string(),
+  threadId: z.string(),
+  sessionId: z.string(),
+  delivery: z.enum(['passive', 'wake']),
+  cursorSeq: z.number(),
+  updatedAt: z.number(),
+});
 
 function extractCallerSessionId(
   extra: { _meta?: Record<string, unknown> } | undefined,
@@ -44,9 +115,10 @@ function extractCallerSessionId(
   return resolved;
 }
 
-function jsonResult(data: unknown) {
+function structuredResult<T extends Record<string, unknown>>(data: T, text?: string) {
   return {
-    content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }],
+    structuredContent: data,
+    content: [{ type: 'text' as const, text: text ?? JSON.stringify(data) }],
   };
 }
 
@@ -56,6 +128,22 @@ function errorResult(err: unknown) {
     isError: true as const,
     content: [{ type: 'text' as const, text: message }],
   };
+}
+
+function formatTranscriptText(out: ReadSessionOutput): string {
+  const header = {
+    ...out.session,
+    totalFetched: out.totalFetched,
+    ...(out.note ? { note: out.note } : {}),
+  };
+  const body = out.messages
+    .map((m) => {
+      const marker = m.isAnchor ? ' [ANCHOR]' : '';
+      const who = m.sender ? `${m.role} (${m.sender})` : m.role;
+      return `--- #${m.index} ${who} id=${m.id}${marker} ---\n${m.text}`;
+    })
+    .join('\n\n');
+  return body ? `${JSON.stringify(header)}\n\n${body}` : JSON.stringify(header);
 }
 
 export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntime {
@@ -85,49 +173,126 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
     }
   );
 
-  // 1. send_message (Rule 0 / 1 / 2 DMs + optional ws:* / ch:* boards & threads)
+  // 1. discover
+  server.registerTool(
+    'discover',
+    {
+      title: 'Discover Sessions & Workstreams',
+      description:
+        'List workstreams, sibling agents, and active sessions with status, previews, PR links, and `canMessage` flags. Pass a result `sessionId` to `send_message` or `read_session`.',
+      inputSchema: z
+        .object({
+          scope: z
+            .enum(['auto', 'workstream', 'workstreams', 'running', 'all'])
+            .optional()
+            .describe('Scope to browse; default "auto" tailored to your role.'),
+          workstream_id: z
+            .string()
+            .trim()
+            .min(1)
+            .optional()
+            .describe('Inspect a specific workstream UUID (orchestrator + non-archived SpawnAgents).'),
+          query: z
+            .string()
+            .trim()
+            .min(1)
+            .max(500)
+            .optional()
+            .describe('Filter by title, preview, relationship, or artifact URL.'),
+          status: sessionStatusSchema.optional().describe('Filter by live status.'),
+          include_archived: z
+            .boolean()
+            .optional()
+            .describe('Include archived peers (default false; archived peers cannot be messaged).'),
+          limit: z.number().int().min(1).max(100).optional().describe('Max peers to return (default 30).'),
+        })
+        .strict(),
+      outputSchema: z.object({
+        caller: z.object({
+          sessionId: z.string(),
+          kind: sessionKindSchema,
+          title: z.string(),
+          workstreamId: z.string().optional(),
+          boardChannel: z.string().optional(),
+        }),
+        peers: z.array(discoveredPeerSchema),
+        hint: z.string().optional(),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async (args, extra) => {
+      try {
+        const callerId = extractCallerSessionId(
+          extra as { _meta?: Record<string, unknown> },
+          config.fallbackSessionId
+        );
+        const result = await discovery.discover({
+          callerId,
+          ...(args.scope !== undefined ? { scope: args.scope } : {}),
+          ...(args.workstream_id !== undefined ? { workstreamId: args.workstream_id } : {}),
+          ...(args.query !== undefined ? { query: args.query } : {}),
+          ...(args.status !== undefined ? { status: args.status } : {}),
+          ...(args.include_archived !== undefined ? { includeArchived: args.include_archived } : {}),
+          ...(args.limit !== undefined ? { limit: args.limit } : {}),
+        });
+        return structuredResult(result as unknown as Record<string, unknown>);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  // 2. send_message
   server.registerTool(
     'send_message',
     {
       title: 'Send Swarm Message',
       description: config.enableBoards
-        ? 'Send a scoped message to a peer session UUID (enforcing Rules 0/1/2) or post to a message board channel (ws:<workstreamId> or ch:<topic>) with optional threading.'
-        : 'Send a scoped direct message to a reachable peer session UUID (Rule 0: Task -> owner; Rule 1: SpawnAgent -> orchestrator & non-archived sibling SpawnAgents; Rule 2: Orchestrator -> own agents & other workstream orchestrators).',
-      inputSchema: {
-        to: z
-          .string()
-          .min(1)
-          .describe(
-            config.enableBoards
-              ? 'Target session UUID, workstream board ws:<workstreamId>, or topic channel ch:<slug>.'
-              : 'Target session UUID (use `discover` to find reachable peers).'
-          ),
-        body: z.string().min(1).describe('Message body text.'),
-        thread_id: z
-          .string()
-          .optional()
-          .describe('Optional root message ID to reply inside an existing thread.'),
-        expect_reply: z
-          .boolean()
-          .optional()
-          .describe('Whether you expect a reply (default true). Set false for FYI/status updates.'),
-        force: z
-          .boolean()
-          .optional()
-          .describe(
-            'Override the human-steering guard on cross-workstream targets ONLY when explicitly asked by the user.'
-          ),
-        topic: z
-          .string()
-          .optional()
-          .describe('Optional short topic description when creating a board channel.'),
-      },
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: true,
-      },
+        ? 'Send a direct message to a session UUID or post to a board channel (`ws:<workstreamId>` or `ch:<slug>`). SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents).'
+        : 'Send a direct message to a session UUID. SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents). Task subagents cannot send messages.',
+      inputSchema: z
+        .object({
+          to: z
+            .string()
+            .trim()
+            .min(1)
+            .describe(
+              config.enableBoards
+                ? 'Target session UUID, `ws:<workstreamId>`, or `ch:<slug>`.'
+                : 'Target session UUID (find via `discover` or `search_sessions`).'
+            ),
+          body: z.string().min(1).max(32_000).describe('Message body.'),
+          thread_id: z
+            .string()
+            .trim()
+            .min(1)
+            .optional()
+            .describe('Root message ID to reply inside an existing thread.'),
+          expect_reply: z
+            .boolean()
+            .optional()
+            .describe('Default true. Set false for FYI/status updates.'),
+          force: z
+            .boolean()
+            .optional()
+            .describe('Override the human-steering guard ONLY when explicitly requested by the user.'),
+          topic: z
+            .string()
+            .trim()
+            .min(1)
+            .max(200)
+            .optional()
+            .describe('Short topic description when creating a board channel.'),
+        })
+        .strict(),
+      outputSchema: z.object({
+        messageId: z.string(),
+        channelId: z.string(),
+        threadId: z.string().optional(),
+        seq: z.number().optional(),
+        deliveries: z.array(deliveryReceiptSchema),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
     async (args, extra) => {
       try {
@@ -144,45 +309,58 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
           ...(args.force !== undefined ? { force: args.force } : {}),
           ...(args.topic !== undefined ? { topic: args.topic } : {}),
         });
-        return jsonResult(result);
+        return structuredResult(result as unknown as Record<string, unknown>);
       } catch (err) {
         return errorResult(err);
       }
     }
   );
 
-  // 2. read_messages (read DM exchange or board/thread messages with cursor tracking)
+  // 3. read_messages
   server.registerTool(
     'read_messages',
     {
       title: 'Read Swarm Messages',
       description: config.enableBoards
-        ? 'Read recent direct messages with a peer session UUID, or pull new messages from a message board channel/thread (advancing your read cursor).'
-        : 'Read recent direct messages exchanged with a reachable peer session UUID.',
-      inputSchema: {
-        target: z
-          .string()
-          .min(1)
-          .describe(
-            config.enableBoards
-              ? 'Peer session UUID, dm:<a>:<b>, ws:<workstreamId>, or ch:<slug>.'
-              : 'Peer session UUID.'
-          ),
-        thread_id: z.string().optional().describe('Optional thread root message ID to filter to.'),
-        after_seq: z
-          .number()
-          .int()
-          .min(0)
-          .optional()
-          .describe('For board channels, return messages with seq > after_seq (defaults to your subscription cursor).'),
-        limit: z.number().int().min(1).max(100).optional().describe('Max messages to return (default 30).'),
-      },
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
+        ? 'Read recent direct messages with a peer session UUID, or pull new messages from a board channel/thread (advancing your cursor).'
+        : 'Read recent direct messages exchanged with a peer session UUID.',
+      inputSchema: z
+        .object({
+          target: z
+            .string()
+            .trim()
+            .min(1)
+            .describe(
+              config.enableBoards
+                ? 'Peer session UUID, `dm:<a>:<b>`, `ws:<workstreamId>`, or `ch:<slug>`.'
+                : 'Peer session UUID.'
+            ),
+          thread_id: z.string().trim().min(1).optional().describe('Filter to a specific thread root ID.'),
+          after_seq: z
+            .number()
+            .int()
+            .min(0)
+            .optional()
+            .describe('Board channels only: return messages with seq > after_seq (defaults to your cursor).'),
+          limit: z.number().int().min(1).max(100).optional().describe('Max messages to return (default 30).'),
+        })
+        .strict(),
+      outputSchema: z.object({
+        channelId: z.string(),
+        messages: z.array(
+          z.object({
+            id: z.string(),
+            seq: z.number().optional(),
+            threadId: z.string().optional(),
+            senderId: z.string(),
+            senderLabel: z.string(),
+            body: z.string(),
+            createdAt: z.number(),
+          })
+        ),
+        cursorSeq: z.number().optional(),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: true },
     },
     async (args, extra) => {
       try {
@@ -197,104 +375,75 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
           ...(args.after_seq !== undefined ? { afterSeq: args.after_seq } : {}),
           ...(args.limit !== undefined ? { limit: args.limit } : {}),
         });
-        return jsonResult(result);
+        return structuredResult(result as unknown as Record<string, unknown>);
       } catch (err) {
         return errorResult(err);
       }
     }
   );
 
-  // 3. discover (Rule 0 / 1 / 2 peer discovery)
-  server.registerTool(
-    'discover',
-    {
-      title: 'Discover Swarm Peers',
-      description:
-        'Discover sessions you are allowed to message under your role (Rule 0: Task owner; Rule 1: workstream orchestrator + non-archived sibling SpawnAgents; Rule 2: own agents + other workstream orchestrators + optional running sessions), with status, previews, and PR/artifact links.',
-      inputSchema: {
-        scope: z
-          .enum(['auto', 'workstream', 'workstreams', 'running', 'all'])
-          .optional()
-          .describe('Discovery scope (default "auto" tailored to your role).'),
-        query: z
-          .string()
-          .optional()
-          .describe('Optional keyword filter matching title, preview, relationship, or artifact URLs.'),
-        status: z.enum(['idle', 'pending', 'running']).optional().describe('Filter by live status.'),
-        include_archived: z
-          .boolean()
-          .optional()
-          .describe('Include archived peers (default false; archived peers cannot be messaged).'),
-        limit: z.number().int().min(1).max(100).optional().describe('Max peers to return (default 30).'),
-      },
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
-    },
-    async (args, extra) => {
-      try {
-        const callerId = extractCallerSessionId(
-          extra as { _meta?: Record<string, unknown> },
-          config.fallbackSessionId
-        );
-        const result = await discovery.discover({
-          callerId,
-          ...(args.scope !== undefined ? { scope: args.scope } : {}),
-          ...(args.query !== undefined ? { query: args.query } : {}),
-          ...(args.status !== undefined ? { status: args.status } : {}),
-          ...(args.include_archived !== undefined ? { includeArchived: args.include_archived } : {}),
-          ...(args.limit !== undefined ? { limit: args.limit } : {}),
-        });
-        return jsonResult(result);
-      } catch (err) {
-        return errorResult(err);
-      }
-    }
-  );
-
-  // 4. search_sessions (rewritten multi-term / OR / phrase + structured faceting SessionSearch)
+  // 4. search_sessions
   server.registerTool(
     'search_sessions',
     {
       title: 'Search Sessions',
       description:
-        'Search Factory sessions with multi-term fan-out, "exact phrases", uppercase OR clauses, coverage+recency ranking, and structured metadata facets (kind, status, workstream_id, model, has_pr, since/until). Returns messageIds you can jump directly into with `read_session`.',
-      inputSchema: {
-        query: z
-          .string()
-          .optional()
-          .describe('Search query supporting multiple terms, "quoted phrases", and OR. Omit for facet-only browsing.'),
-        kind: z
-          .enum(['orchestrator', 'agent', 'task', 'session'])
-          .optional()
-          .describe('Filter by session kind.'),
-        status: z.enum(['idle', 'pending', 'running']).optional().describe('Filter by status.'),
-        workstream_id: z
-          .string()
-          .optional()
-          .describe('Filter to a specific workstream UUID, or "current" for your own workstream.'),
-        model: z.string().optional().describe('Filter by model substring (case-insensitive).'),
-        has_pr: z.boolean().optional().describe('Filter to sessions with/without PR artifacts.'),
-        include_archived: z.boolean().optional().describe('Include archived sessions (default false).'),
-        since: z
-          .union([z.string(), z.number()])
-          .optional()
-          .describe('Only sessions updated on or after this ISO date/time or epoch ms.'),
-        until: z
-          .union([z.string(), z.number()])
-          .optional()
-          .describe('Only sessions updated on or before this ISO date/time or epoch ms.'),
-        limit: z.number().int().min(1).max(30).optional().describe('Max sessions to return (default 10).'),
-      },
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
+        'Find Factory sessions by multi-term / "phrase" / OR queries and structured facets. Pass a result `sessionId` (and hit `messageId`) directly to `read_session`.',
+      inputSchema: z
+        .object({
+          query: z
+            .string()
+            .trim()
+            .min(1)
+            .max(1000)
+            .optional()
+            .describe('Supports multi-term, "quoted phrases", and uppercase OR. Omit for facet-only browsing.'),
+          kind: sessionKindSchema.optional().describe('Filter by session kind.'),
+          status: sessionStatusSchema.optional().describe('Filter by live status.'),
+          workstream_id: z
+            .string()
+            .trim()
+            .min(1)
+            .optional()
+            .describe('Workstream UUID, or "current" for your own workstream.'),
+          model: z.string().trim().min(1).optional().describe('Model substring filter (case-insensitive).'),
+          has_pr: z.boolean().optional().describe('Filter by presence of PR artifacts.'),
+          include_archived: z.boolean().optional().describe('Include archived sessions (default false).'),
+          since: z
+            .union([z.string(), z.number()])
+            .optional()
+            .describe('Relative ("30m", "24h", "7d", "2w"), ISO date/time, or epoch ms.'),
+          until: z
+            .union([z.string(), z.number()])
+            .optional()
+            .describe('Relative ("30m", "24h", "7d", "2w"), ISO date/time, or epoch ms.'),
+          limit: z.number().int().min(1).max(30).optional().describe('Max sessions to return (default 10).'),
+        })
+        .strict(),
+      outputSchema: z.object({
+        query: z.string().optional(),
+        subQueriesExecuted: z.array(z.string()),
+        totalCandidates: z.number(),
+        warnings: z.array(z.string()).optional(),
+        results: z.array(
+          z.object({
+            sessionId: z.string(),
+            kind: sessionKindSchema,
+            title: z.string(),
+            status: sessionStatusSchema,
+            workstreamId: z.string().optional(),
+            archived: z.boolean(),
+            model: z.string().optional(),
+            artifacts: z.array(artifactSchema),
+            artifactCount: z.number(),
+            updatedAt: z.number(),
+            score: z.number(),
+            matchedTerms: z.array(z.string()),
+            hits: z.array(z.object({ messageId: z.string(), snippet: z.string() })),
+          })
+        ),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: true },
     },
     async (args, extra) => {
       try {
@@ -315,70 +464,83 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
           ...(args.until !== undefined ? { until: args.until } : {}),
           ...(args.limit !== undefined ? { limit: args.limit } : {}),
         });
-        return jsonResult(result);
+        return structuredResult(result as unknown as Record<string, unknown>);
       } catch (err) {
         return errorResult(err);
       }
     }
   );
 
-  // 5. read_session (anchored transcript reader with lineage header & clean condensation)
+  // 5. read_session
   server.registerTool(
     'read_session',
     {
       title: 'Read Session Transcript',
       description:
-        'Read a Factory session transcript with lineage/artifact metadata and compact formatting. Pass `around_message_id` from `search_sessions` hits to jump directly to the matching exchange.',
-      inputSchema: {
-        session_id: z.string().min(1).describe('Session UUID to read.'),
-        around_message_id: z
-          .string()
-          .optional()
-          .describe('Message ID to center the context window around.'),
-        before: z
-          .number()
-          .int()
-          .min(0)
-          .max(50)
-          .optional()
-          .describe('Messages to include before around_message_id (default 5).'),
-        after: z
-          .number()
-          .int()
-          .min(0)
-          .max(50)
-          .optional()
-          .describe('Messages to include after around_message_id (default 10).'),
-        limit: z
-          .number()
-          .int()
-          .min(1)
-          .max(100)
-          .optional()
-          .describe('Max messages to return when not anchoring (default 20).'),
-        from: z
-          .enum(['head', 'tail'])
-          .optional()
-          .describe('Read earliest ("head") or latest ("tail", default) messages.'),
-        role: z.enum(['user', 'assistant', 'tool']).optional().describe('Optional role filter.'),
-        include_tool_inputs: z
-          .boolean()
-          .optional()
-          .describe('Include truncated tool_use inputs and tool_result payloads (default false).'),
-        max_chars_per_message: z
-          .number()
-          .int()
-          .min(100)
-          .max(20000)
-          .optional()
-          .describe('Truncation cap per message (default 2000).'),
-      },
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
+        'Read a Factory session transcript with lineage and artifact metadata. Pass `around_message_id` from `search_sessions` hits to jump straight to that exchange.',
+      inputSchema: z
+        .object({
+          session_id: z.string().trim().min(1).describe('Session UUID to read.'),
+          around_message_id: z
+            .string()
+            .trim()
+            .min(1)
+            .optional()
+            .describe('Anchor message ID to center the window around.'),
+          before: z.number().int().min(0).max(50).optional().describe('Messages before anchor (default 5).'),
+          after: z.number().int().min(0).max(50).optional().describe('Messages after anchor (default 10).'),
+          limit: z
+            .number()
+            .int()
+            .min(1)
+            .max(100)
+            .optional()
+            .describe('Max messages when not anchoring (default 20).'),
+          from: z.enum(['head', 'tail']).optional().describe('Start ("head") or latest ("tail", default).'),
+          role: z.enum(['user', 'assistant', 'tool']).optional().describe('Optional role filter.'),
+          include_tool_inputs: z
+            .boolean()
+            .optional()
+            .describe('Include truncated tool inputs/results (default false).'),
+          max_chars_per_message: z
+            .number()
+            .int()
+            .min(100)
+            .max(20_000)
+            .optional()
+            .describe('Per-message truncation cap (default 2000).'),
+        })
+        .strict(),
+      outputSchema: z.object({
+        session: z.object({
+          sessionId: z.string(),
+          kind: sessionKindSchema,
+          title: z.string(),
+          status: sessionStatusSchema,
+          workstreamId: z.string().optional(),
+          parentSessionId: z.string().optional(),
+          model: z.string().optional(),
+          archived: z.boolean(),
+          messageCount: z.number(),
+          artifacts: z.array(artifactSchema),
+          artifactCount: z.number(),
+          updatedAt: z.number(),
+        }),
+        totalFetched: z.number(),
+        note: z.string().optional(),
+        messages: z.array(
+          z.object({
+            id: z.string(),
+            index: z.number(),
+            role: z.string(),
+            sender: z.string().optional(),
+            createdAt: z.number().optional(),
+            text: z.string(),
+            isAnchor: z.boolean().optional(),
+          })
+        ),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: true },
     },
     async (args) => {
       try {
@@ -397,36 +559,34 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
             ? { maxCharsPerMessage: args.max_chars_per_message }
             : {}),
         });
-        return jsonResult(result);
+        return structuredResult(
+          result as unknown as Record<string, unknown>,
+          formatTranscriptText(result)
+        );
       } catch (err) {
         return errorResult(err);
       }
     }
   );
 
-  // Board / pub-sub tools registered only when SWARM_BOARDS=1 (zero extra tool clutter in v1 DM mode).
+  // Board / pub-sub tools registered only when SWARM_BOARDS=1.
   if (config.enableBoards) {
     server.registerTool(
       'subscribe_channel',
       {
         title: 'Subscribe to Channel',
         description:
-          'Subscribe to a message board channel (ws:<workstreamId> or ch:<topic>) or a specific thread. Choose delivery="passive" to poll via read_messages or delivery="wake" to receive push wake-ups.',
-        inputSchema: {
-          channel: z.string().min(1).describe('Channel ID: ws:<workstreamId> or ch:<slug>.'),
-          thread_id: z.string().optional().describe('Optional thread root message ID.'),
-          delivery: z
-            .enum(['passive', 'wake'])
-            .default('passive')
-            .describe('"passive" (pull via read_messages) or "wake" (push via postMessage).'),
-          topic: z.string().optional().describe('Optional topic label if creating the channel.'),
-        },
-        annotations: {
-          readOnlyHint: false,
-          destructiveHint: false,
-          idempotentHint: true,
-          openWorldHint: true,
-        },
+          'Subscribe to a board channel (`ws:<workstreamId>` or `ch:<slug>`) or thread with `"passive"` (pull via `read_messages`) or `"wake"` (push wake-ups).',
+        inputSchema: z
+          .object({
+            channel: z.string().trim().min(1).describe('Channel ID: `ws:<workstreamId>` or `ch:<slug>`.'),
+            thread_id: z.string().trim().min(1).optional().describe('Optional thread root message ID.'),
+            delivery: z.enum(['passive', 'wake']).default('passive'),
+            topic: z.string().trim().min(1).max(200).optional().describe('Optional topic if creating channel.'),
+          })
+          .strict(),
+        outputSchema: subscriptionSchema,
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       },
       async (args, extra) => {
         try {
@@ -441,7 +601,7 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
             delivery: args.delivery,
             ...(args.topic !== undefined ? { topic: args.topic } : {}),
           });
-          return jsonResult(result);
+          return structuredResult(result as unknown as Record<string, unknown>);
         } catch (err) {
           return errorResult(err);
         }
@@ -452,17 +612,15 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
       'unsubscribe_channel',
       {
         title: 'Unsubscribe from Channel',
-        description: 'Remove your subscription from a message board channel or thread.',
-        inputSchema: {
-          channel: z.string().min(1).describe('Channel ID: ws:<workstreamId> or ch:<slug>.'),
-          thread_id: z.string().optional().describe('Optional thread root message ID.'),
-        },
-        annotations: {
-          readOnlyHint: false,
-          destructiveHint: false,
-          idempotentHint: true,
-          openWorldHint: true,
-        },
+        description: 'Remove your subscription from a board channel or thread.',
+        inputSchema: z
+          .object({
+            channel: z.string().trim().min(1).describe('Channel ID: `ws:<workstreamId>` or `ch:<slug>`.'),
+            thread_id: z.string().trim().min(1).optional().describe('Optional thread root message ID.'),
+          })
+          .strict(),
+        outputSchema: z.object({ channel: z.string(), removed: z.boolean() }),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       },
       async (args, extra) => {
         try {
@@ -470,12 +628,8 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
             extra as { _meta?: Record<string, unknown> },
             config.fallbackSessionId
           );
-          const removed = await messaging.unsubscribeChannel(
-            callerId,
-            args.channel,
-            args.thread_id
-          );
-          return jsonResult({ channel: args.channel, removed });
+          const removed = await messaging.unsubscribeChannel(callerId, args.channel, args.thread_id);
+          return structuredResult({ channel: args.channel, removed });
         } catch (err) {
           return errorResult(err);
         }
@@ -486,14 +640,19 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
       'list_channels',
       {
         title: 'List Channels',
-        description: 'List message board channels (ws:* and ch:*) accessible to your session.',
-        inputSchema: {},
-        annotations: {
-          readOnlyHint: true,
-          destructiveHint: false,
-          idempotentHint: true,
-          openWorldHint: true,
-        },
+        description: 'List message board channels (`ws:*` and `ch:*`) accessible to your session.',
+        inputSchema: z.object({}).strict(),
+        outputSchema: z.object({
+          channels: z.array(
+            z.object({
+              id: z.string(),
+              topic: z.string().optional(),
+              createdBy: z.string(),
+              createdAt: z.number(),
+            })
+          ),
+        }),
+        annotations: { readOnlyHint: true, openWorldHint: true },
       },
       async (_args, extra) => {
         try {
@@ -502,7 +661,7 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
             config.fallbackSessionId
           );
           const channels = await messaging.listChannels(callerId);
-          return jsonResult({ channels });
+          return structuredResult({ channels });
         } catch (err) {
           return errorResult(err);
         }

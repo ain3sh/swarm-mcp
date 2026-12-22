@@ -5,11 +5,12 @@ import type {
   RawSession,
 } from './factory-client.js';
 import { classifySession, type IdentityResolver } from './identity.js';
-import type {
-  SessionArtifact,
-  SessionIdentity,
-  SessionKind,
-  SessionStatus,
+import {
+  compactArtifacts,
+  type SessionArtifact,
+  type SessionIdentity,
+  type SessionKind,
+  type SessionStatus,
 } from './types.js';
 
 export interface SearchSessionsInput {
@@ -39,6 +40,7 @@ export interface SearchSessionMatch {
   archived: boolean;
   model?: string;
   artifacts: SessionArtifact[];
+  artifactCount: number;
   updatedAt: number;
   score: number;
   matchedTerms: string[];
@@ -49,6 +51,7 @@ export interface SearchSessionsOutput {
   query?: string;
   subQueriesExecuted: string[];
   totalCandidates: number;
+  warnings?: string[];
   results: SearchSessionMatch[];
 }
 
@@ -92,6 +95,7 @@ export interface ReadSessionOutput {
     archived: boolean;
     messageCount: number;
     artifacts: SessionArtifact[];
+    artifactCount: number;
     updatedAt: number;
   };
   totalFetched: number;
@@ -103,7 +107,7 @@ export interface QueryPlan {
   rawQuery: string;
   /** All distinct meaningful terms/phrases for coverage scoring. */
   terms: string[];
-  /** Deduplicated backend search queries to execute in parallel (bounded to 4). */
+  /** Deduplicated backend search queries to execute in parallel (bounded to 3). */
   subQueries: string[];
 }
 
@@ -112,7 +116,16 @@ const STOPWORDS = new Set([
   'in', 'is', 'it', 'of', 'on', 'or', 'that', 'the', 'to', 'was', 'were', 'with',
 ]);
 
-const MAX_SUB_QUERIES = 4;
+const MAX_SUB_QUERIES = 3;
+const TIMEOUT_FALLBACK_WINDOW_MS = 24 * 3_600_000;
+
+function isSearchTimeoutError(err: unknown): boolean {
+  if (typeof err === 'object' && err !== null && 'status' in err && (err as { status: unknown }).status === 503) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return /\b503\b|did not finish in its time|timeout/i.test(msg);
+}
 
 /**
  * Parses a user search query into structured terms and bounded backend sub-queries:
@@ -141,11 +154,9 @@ export function planSearchQuery(raw: string): QueryPlan {
   };
 
   for (const branch of branches) {
-    // Strip outer quotes for full-branch backend call while preserving internal phrases.
     const branchClean = branch.replace(/^"+|"+$/g, '').trim();
     addSubQuery(branchClean || branch);
 
-    // Extract quoted phrases first.
     const phrases: string[] = [];
     const withoutPhrases = branch.replace(/"([^"]+)"/g, (_m, phrase: string) => {
       const p = phrase.trim();
@@ -169,7 +180,6 @@ export function planSearchQuery(raw: string): QueryPlan {
       termSet.add(w.toLowerCase());
     }
 
-    // Fan out phrases and strongest individual tokens (longest first = highest specificity).
     const candidates = [...phrases, ...[...chosenWords].sort((a, b) => b.length - a.length)];
     for (const cand of candidates) {
       if (subQueries.length >= MAX_SUB_QUERIES) break;
@@ -184,22 +194,44 @@ export function planSearchQuery(raw: string): QueryPlan {
   };
 }
 
-export function parseTimestamp(value: string | number | undefined): number | undefined {
+const RELATIVE_TIME_RE = /^(\d+)\s*([mhdw])$/i;
+const UNIT_MS: Record<string, number> = {
+  m: 60_000,
+  h: 3_600_000,
+  d: 86_400_000,
+  w: 7 * 86_400_000,
+};
+
+/**
+ * Parses relative durations (`30m`, `24h`, `7d`, `2w`), ISO-8601 dates/times,
+ * or epoch seconds/ms into epoch milliseconds.
+ */
+export function parseTimestamp(
+  value: string | number | undefined,
+  nowMs: number = Date.now()
+): number | undefined {
   if (value === undefined) return undefined;
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) return undefined;
-    // Accept epoch seconds or epoch ms.
     return value < 1e12 ? value * 1000 : value;
   }
   const trimmed = value.trim();
   if (!trimmed) return undefined;
+  const rel = RELATIVE_TIME_RE.exec(trimmed);
+  if (rel) {
+    const amount = Number(rel[1]);
+    const unitMs = UNIT_MS[rel[2]!.toLowerCase()]!;
+    return nowMs - amount * unitMs;
+  }
   const asNum = Number(trimmed);
   if (Number.isFinite(asNum)) {
     return asNum < 1e12 ? asNum * 1000 : asNum;
   }
   const parsed = Date.parse(trimmed);
   if (Number.isNaN(parsed)) {
-    throw new Error(`Invalid timestamp "${value}". Use ISO-8601 date/time or epoch ms.`);
+    throw new Error(
+      `Invalid timestamp "${value}". Use relative time ("30m", "24h", "7d", "2w"), ISO-8601 date/time, or epoch ms.`
+    );
   }
   return parsed;
 }
@@ -216,6 +248,18 @@ export function hasPullRequestArtifact(artifacts: readonly SessionArtifact[]): b
       u.includes('/merge_requests/')
     );
   });
+}
+
+function matchesMetadataLocally(raw: RawSession, terms: readonly string[]): boolean {
+  if (terms.length === 0) return false;
+  const haystack = [
+    raw.sessionId,
+    raw.title ?? '',
+    ...(raw.artifacts ?? []).flatMap((a) => [a.title ?? '', a.url]),
+  ]
+    .join(' ')
+    .toLowerCase();
+  return terms.some((t) => haystack.includes(t));
 }
 
 function scoreCandidate(params: {
@@ -315,14 +359,17 @@ export class SwarmSearchService {
     private readonly identity: IdentityResolver
   ) {}
 
-  private async hydrateSessions(sessionIds: string[]): Promise<Map<string, SessionIdentity>> {
-    const result = new Map<string, SessionIdentity>();
-    if (sessionIds.length === 0) return result;
+  private async hydrateSessions(
+    sessionIds: string[],
+    preloaded?: Map<string, SessionIdentity>
+  ): Promise<Map<string, SessionIdentity>> {
+    const result = new Map<string, SessionIdentity>(preloaded);
+    const toFetch = sessionIds.filter((id) => !result.has(id));
+    if (toFetch.length === 0) return result;
 
-    // Batch in chunks of 50 via listSessions({ sessionIds }).
     const chunks: string[][] = [];
-    for (let i = 0; i < sessionIds.length; i += 50) {
-      chunks.push(sessionIds.slice(i, i + 50));
+    for (let i = 0; i < toFetch.length; i += 50) {
+      chunks.push(toFetch.slice(i, i + 50));
     }
     const pages = await Promise.all(
       chunks.map((ids) =>
@@ -338,8 +385,7 @@ export class SwarmSearchService {
       }
     }
 
-    // Fallback to getSession for any missing IDs (e.g., subagents filtered out by default list).
-    const missing = sessionIds.filter((id) => !result.has(id));
+    const missing = toFetch.filter((id) => !result.has(id));
     if (missing.length > 0) {
       const resolved = await Promise.all(
         missing.slice(0, 20).map((id) => this.identity.resolve(id).catch(() => null))
@@ -349,6 +395,57 @@ export class SwarmSearchService {
       }
     }
     return result;
+  }
+
+  private async executeSearchSubQuery(
+    query: string,
+    limit: number,
+    updatedAfter: number | undefined,
+    updatedBefore: number | undefined,
+    nowMs: number
+  ): Promise<{ sessions: Awaited<ReturnType<FactoryGateway['searchSessions']>>['sessions']; warning?: string }> {
+    try {
+      const res = await this.gateway.searchSessions({
+        query,
+        limit,
+        ...(updatedAfter !== undefined ? { updatedAfter } : {}),
+        ...(updatedBefore !== undefined ? { updatedBefore } : {}),
+      });
+      return { sessions: res.sessions };
+    } catch (err) {
+      // Factory Cloud /api/v0/sessions/search can return 503 when scanning wide history.
+      // Automatically narrow to the last 3 days once before falling back to fast metadata matches.
+      const narrowAfter = nowMs - TIMEOUT_FALLBACK_WINDOW_MS;
+      if (isSearchTimeoutError(err) && (updatedAfter === undefined || updatedAfter < narrowAfter)) {
+        try {
+          const retry = await this.gateway.searchSessions({
+            query,
+            limit,
+            updatedAfter: narrowAfter,
+            ...(updatedBefore !== undefined ? { updatedBefore } : {}),
+          });
+          return {
+            sessions: retry.sessions,
+            warning: `Full-history search for "${query}" timed out (503); narrowed automatically to the last 24h.`,
+          };
+        } catch (retryErr) {
+          if (isSearchTimeoutError(retryErr)) {
+            return {
+              sessions: [],
+              warning: `Full-text search for "${query}" timed out (503); showing fast title/metadata matches only. Pass a narrower since/until window to search transcripts.`,
+            };
+          }
+          throw retryErr;
+        }
+      }
+      if (isSearchTimeoutError(err)) {
+        return {
+          sessions: [],
+          warning: `Full-text search for "${query}" timed out (503); showing fast title/metadata matches only.`,
+        };
+      }
+      throw err;
+    }
   }
 
   async searchSessions(input: SearchSessionsInput): Promise<SearchSessionsOutput> {
@@ -370,8 +467,9 @@ export class SwarmSearchService {
 
     const plan = planSearchQuery(input.query ?? '');
     const nowMs = Date.now();
+    const warnings: string[] = [];
+    const preloaded = new Map<string, SessionIdentity>();
 
-    // Candidate map: sessionId -> { hitsByMessageId, matchedFullBranch, fallbackTitle, fallbackUpdatedAt }
     const candidates = new Map<
       string,
       {
@@ -382,8 +480,35 @@ export class SwarmSearchService {
       }
     >();
 
+    const upsertCandidate = (
+      sessionId: string,
+      opts: {
+        matchedFullBranch?: boolean;
+        title?: string;
+        updatedAt: number;
+        hits?: readonly RawSearchHit[];
+      }
+    ) => {
+      let entry = candidates.get(sessionId);
+      if (!entry) {
+        entry = {
+          hits: new Map(),
+          matchedFullBranch: false,
+          ...(opts.title ? { fallbackTitle: opts.title } : {}),
+          fallbackUpdatedAt: opts.updatedAt,
+        };
+        candidates.set(sessionId, entry);
+      }
+      if (opts.matchedFullBranch) entry.matchedFullBranch = true;
+      if (opts.updatedAt > entry.fallbackUpdatedAt) entry.fallbackUpdatedAt = opts.updatedAt;
+      for (const h of opts.hits ?? []) {
+        if (!entry.hits.has(h.messageId)) {
+          entry.hits.set(h.messageId, h);
+        }
+      }
+    };
+
     if (plan.subQueries.length > 0) {
-      // Determine which subQueries represent full OR-branches (for exact-branch boost).
       const fullBranches = new Set(
         plan.rawQuery
           .split(/\s+OR\s+/)
@@ -391,38 +516,63 @@ export class SwarmSearchService {
           .filter(Boolean)
       );
 
-      const responses = await Promise.all(
-        plan.subQueries.map(async (sq) => ({
-          subQuery: sq,
-          res: await this.gateway.searchSessions({
-            query: sq,
-            limit: Math.max(limit * 3, 25),
+      // Run fast workstream + recent-session title scan alongside backend full-text search so
+      // title/workstream lookups succeed instantaneously even if full-text search hits 503.
+      const [searchSettled, wsPage, recentPage] = await Promise.all([
+        Promise.allSettled(
+          plan.subQueries.map(async (sq) => ({
+            subQuery: sq,
+            ...(await this.executeSearchSubQuery(
+              sq,
+              Math.max(limit * 2, 20),
+              updatedAfter,
+              updatedBefore,
+              nowMs
+            )),
+          }))
+        ),
+        this.gateway.listWorkstreams({ limit: 50 }).catch(() => ({ sessions: [] as RawSession[], hasMore: false })),
+        this.gateway
+          .listSessions({
+            limit: 50,
             ...(updatedAfter !== undefined ? { updatedAfter } : {}),
             ...(updatedBefore !== undefined ? { updatedBefore } : {}),
-          }),
-        }))
-      );
+          })
+          .catch(() => ({ sessions: [] as RawSession[], hasMore: false })),
+      ]);
 
-      for (const { subQuery, res } of responses) {
+      for (const settled of searchSettled) {
+        if (settled.status === 'rejected') {
+          warnings.push(
+            settled.reason instanceof Error ? settled.reason.message : String(settled.reason)
+          );
+          continue;
+        }
+        const { subQuery, sessions, warning } = settled.value;
+        if (warning) warnings.push(warning);
         const isFullBranch = fullBranches.has(subQuery.toLowerCase());
-        for (const s of res.sessions) {
-          let entry = candidates.get(s.sessionId);
-          if (!entry) {
-            entry = {
-              hits: new Map(),
-              matchedFullBranch: false,
-              ...(s.title ? { fallbackTitle: s.title } : {}),
-              fallbackUpdatedAt: s.updatedAt,
-            };
-            candidates.set(s.sessionId, entry);
-          }
-          if (isFullBranch) entry.matchedFullBranch = true;
-          if (s.updatedAt > entry.fallbackUpdatedAt) entry.fallbackUpdatedAt = s.updatedAt;
-          for (const h of s.hits) {
-            if (!entry.hits.has(h.messageId)) {
-              entry.hits.set(h.messageId, h);
-            }
-          }
+        for (const s of sessions) {
+          upsertCandidate(s.sessionId, {
+            matchedFullBranch: isFullBranch,
+            ...(s.title ? { title: s.title } : {}),
+            updatedAt: s.updatedAt,
+            hits: s.hits,
+          });
+        }
+      }
+
+      // Merge fast title/artifact matches from workstreams and recent sessions.
+      for (const raw of [...wsPage.sessions, ...recentPage.sessions]) {
+        const id = classifySession(raw);
+        preloaded.set(raw.sessionId, id);
+        if (matchesMetadataLocally(raw, plan.terms)) {
+          const titleLower = (raw.title ?? '').toLowerCase();
+          const exactTitle = [...fullBranches].some((b) => titleLower.includes(b));
+          upsertCandidate(raw.sessionId, {
+            matchedFullBranch: exactTitle,
+            ...(raw.title ? { title: raw.title } : {}),
+            updatedAt: raw.updatedAt,
+          });
         }
       }
     } else {
@@ -465,17 +615,15 @@ export class SwarmSearchService {
       }
 
       for (const raw of browseSessions) {
-        candidates.set(raw.sessionId, {
-          hits: new Map(),
-          matchedFullBranch: false,
-          ...(raw.title ? { fallbackTitle: raw.title } : {}),
-          fallbackUpdatedAt: raw.updatedAt,
+        preloaded.set(raw.sessionId, classifySession(raw));
+        upsertCandidate(raw.sessionId, {
+          ...(raw.title ? { title: raw.title } : {}),
+          updatedAt: raw.updatedAt,
         });
       }
     }
 
-    // Hydrate full metadata for all candidate sessions so structured facets are accurate.
-    const hydrated = await this.hydrateSessions([...candidates.keys()]);
+    const hydrated = await this.hydrateSessions([...candidates.keys()], preloaded);
 
     const ranked: SearchSessionMatch[] = [];
     for (const [sessionId, cand] of candidates) {
@@ -491,7 +639,6 @@ export class SwarmSearchService {
         updatedAt: cand.fallbackUpdatedAt,
       };
 
-      // Apply structured facets.
       if (!includeArchived && session.archived) continue;
       if (input.kind && session.kind !== input.kind) continue;
       if (input.status && session.status !== input.status) continue;
@@ -524,6 +671,7 @@ export class SwarmSearchService {
         nowMs,
       });
 
+      const { artifacts, artifactCount } = compactArtifacts(session.artifacts, 8);
       ranked.push({
         sessionId: session.sessionId,
         kind: session.kind,
@@ -532,7 +680,8 @@ export class SwarmSearchService {
         ...(session.workstreamId ? { workstreamId: session.workstreamId } : {}),
         archived: session.archived,
         ...(session.model ? { model: session.model } : {}),
-        artifacts: session.artifacts,
+        artifacts,
+        artifactCount,
         updatedAt: session.updatedAt,
         score,
         matchedTerms,
@@ -548,10 +697,12 @@ export class SwarmSearchService {
       return b.updatedAt - a.updatedAt;
     });
 
+    const uniqueWarnings = [...new Set(warnings)];
     return {
       ...(plan.rawQuery ? { query: plan.rawQuery } : {}),
       subQueriesExecuted: plan.subQueries,
       totalCandidates: candidates.size,
+      ...(uniqueWarnings.length > 0 ? { warnings: uniqueWarnings } : {}),
       results: ranked.slice(0, limit),
     };
   }
@@ -560,6 +711,7 @@ export class SwarmSearchService {
     const session = await this.identity.resolveRequired(input.sessionId, 'Target');
     const includeToolInputs = input.includeToolInputs ?? false;
     const maxChars = Math.min(Math.max(input.maxCharsPerMessage ?? 2000, 100), 20_000);
+    const { artifacts, artifactCount } = compactArtifacts(session.artifacts, 15);
 
     const sessionSummary = {
       sessionId: session.sessionId,
@@ -571,11 +723,11 @@ export class SwarmSearchService {
       ...(session.model ? { model: session.model } : {}),
       archived: session.archived,
       messageCount: session.messageCount,
-      artifacts: session.artifacts,
+      artifacts,
+      artifactCount,
       updatedAt: session.updatedAt,
     };
 
-    // Anchored read around a specific messageId.
     if (input.aroundMessageId) {
       const before = Math.min(Math.max(input.before ?? 5, 0), 50);
       const after = Math.min(Math.max(input.after ?? 10, 0), 50);
@@ -586,7 +738,6 @@ export class SwarmSearchService {
         );
       }
 
-      // Page through transcript (bounded to 10 pages = 1000 messages) to locate anchor context.
       const collected: RawMessage[] = [];
       let cursor: string | undefined;
       let anchorIdx = -1;
@@ -597,7 +748,6 @@ export class SwarmSearchService {
         });
         collected.push(...res.messages);
         anchorIdx = collected.findIndex((m) => m.id === input.aroundMessageId);
-        // Stop once we have the anchor plus enough surrounding messages (whether API returns newest-first or oldest-first).
         if (anchorIdx >= 0 && anchorIdx >= before && collected.length - 1 - anchorIdx >= after) {
           break;
         }
@@ -625,7 +775,6 @@ export class SwarmSearchService {
         };
       }
 
-      // Normalize to chronological order (oldest -> newest) before slicing window.
       const chronological = [...collected].sort((a, b) => {
         if (a.seq !== undefined && b.seq !== undefined && a.seq !== b.seq) return a.seq - b.seq;
         return (a.createdAt ?? 0) - (b.createdAt ?? 0);
@@ -653,7 +802,6 @@ export class SwarmSearchService {
       };
     }
 
-    // Chronological head/tail read.
     const limit = Math.min(Math.max(input.limit ?? 20, 1), 100);
     const from = input.from ?? 'tail';
     const page = await this.gateway.getMessages(session.sessionId, {

@@ -12,8 +12,6 @@ async function connectTestClient(enableBoards: boolean) {
   const runtime = createSwarmMcpServer({
     config: {
       apiKey: 'fk-test',
-      allowRunningSessions: false,
-      allowPlainSessions: false,
       enableBoards,
       boardSpaceName: 'swarm-boards',
     },
@@ -39,8 +37,8 @@ function callWithCaller(
   });
 }
 
-describe('MCP protocol end-to-end (InMemoryTransport + _meta.assemblySessionId)', () => {
-  it('registers 5 core tools when SWARM_BOARDS=0 with readOnlyHint annotations', async () => {
+describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta.assemblySessionId)', () => {
+  it('registers 5 core tools when SWARM_BOARDS=0 with readOnlyHint annotations and outputSchema', async () => {
     const { client, close } = await connectTestClient(false);
     try {
       const listed = await client.listTools();
@@ -58,47 +56,57 @@ describe('MCP protocol end-to-end (InMemoryTransport + _meta.assemblySessionId)'
       expect(byName.get('read_session')?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get('read_messages')?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get('send_message')?.annotations?.readOnlyHint).toBe(false);
+      // Every tool declares structured outputSchema for typed Script clients
+      for (const tool of listed.tools) {
+        expect(tool.outputSchema).toBeDefined();
+      }
     } finally {
       await close();
     }
   });
 
-  it('enforces Rule 0 / Rule 1 / Rule 2 from _meta.assemblySessionId over MCP', async () => {
+  it('enforces messaging rules while keeping discovery unrestricted, returning typed structuredContent', async () => {
     const { client, close } = await connectTestClient(false);
     try {
-      const okTask = await callWithCaller(
+      // Task subagent cannot send messages to anyone
+      const taskDenied = await callWithCaller(
         client,
         'send_message',
-        { to: IDS.agentA1, body: 'Found the failing spec.' },
+        { to: IDS.agentA1, body: 'Trying to message owner' },
         IDS.taskOfA1
       );
-      expect(okTask.isError).toBeFalsy();
+      expect(taskDenied.isError).toBe(true);
+      expect((taskDenied.content as Array<{ text: string }>)[0]?.text).toContain('Task subagents');
 
-      const badTask = await callWithCaller(
+      // Plain regular session discovers workstreams and can message orchestrator, NOT SpawnAgent child
+      const plainDisc = await callWithCaller(client, 'discover', { query: 'billing' }, IDS.plainIdle);
+      expect(plainDisc.isError).toBeFalsy();
+      const discStructured = plainDisc.structuredContent as { peers: Array<{ sessionId: string; canMessage: boolean }> };
+      expect(discStructured.peers).toHaveLength(1);
+      expect(discStructured.peers[0]?.sessionId).toBe(IDS.wsB);
+      expect(discStructured.peers[0]?.canMessage).toBe(true);
+
+      const plainToOrch = await callWithCaller(
         client,
         'send_message',
-        { to: IDS.wsA, body: 'Bypassing owner' },
-        IDS.taskOfA1
+        { to: IDS.wsB, body: 'Ping from regular session.' },
+        IDS.plainIdle
       );
-      expect(badTask.isError).toBe(true);
-      expect((badTask.content as Array<{ text: string }>)[0]?.text).toContain('Rule 0');
+      expect(plainToOrch.isError).toBeFalsy();
 
-      const disc = await callWithCaller(client, 'discover', {}, IDS.agentA1);
-      expect(disc.isError).toBeFalsy();
-      const discJson = JSON.parse((disc.content as Array<{ text: string }>)[0]!.text);
-      expect(discJson.peers.map((p: { sessionId: string }) => p.sessionId)).toEqual([
-        IDS.wsA,
-        IDS.agentA2,
-        IDS.taskOfA1,
-      ]);
-
-      const wsSend = await callWithCaller(
+      const plainToAgent = await callWithCaller(
         client,
         'send_message',
-        { to: IDS.wsB, body: 'Coordinating release order.' },
-        IDS.wsA
+        { to: IDS.agentB1, body: 'Bypass orchestrator' },
+        IDS.plainIdle
       );
-      expect(wsSend.isError).toBeFalsy();
+      expect(plainToAgent.isError).toBe(true);
+      expect((plainToAgent.content as Array<{ text: string }>)[0]?.text).toContain('SpawnAgent');
+
+      // SpawnAgent discovers workstream siblings and can message sibling/orchestrator
+      const agentDisc = await callWithCaller(client, 'discover', {}, IDS.agentA1);
+      const agentPeers = (agentDisc.structuredContent as { peers: Array<{ sessionId: string }> }).peers;
+      expect(agentPeers.map((p) => p.sessionId)).toEqual([IDS.wsA, IDS.agentA2]);
     } finally {
       await close();
     }
@@ -135,13 +143,13 @@ describe('MCP protocol end-to-end (InMemoryTransport + _meta.assemblySessionId)'
         { target: wsBoard },
         IDS.agentA2
       );
-      const readJson = JSON.parse((readRes.content as Array<{ text: string }>)[0]!.text);
-      expect(readJson.messages).toHaveLength(1);
-      expect(readJson.messages[0].body).toBe('API contract frozen.');
+      const readData = readRes.structuredContent as { messages: Array<{ body: string }> };
+      expect(readData.messages).toHaveLength(1);
+      expect(readData.messages[0]?.body).toBe('API contract frozen.');
 
       const listRes = await callWithCaller(client, 'list_channels', {}, IDS.agentA1);
-      const listJson = JSON.parse((listRes.content as Array<{ text: string }>)[0]!.text);
-      expect(listJson.channels.map((c: { id: string }) => c.id)).toContain(wsBoard);
+      const listData = listRes.structuredContent as { channels: Array<{ id: string }> };
+      expect(listData.channels.map((c) => c.id)).toContain(wsBoard);
 
       const unsubRes = await callWithCaller(
         client,
@@ -149,8 +157,8 @@ describe('MCP protocol end-to-end (InMemoryTransport + _meta.assemblySessionId)'
         { channel: wsBoard },
         IDS.agentA2
       );
-      const unsubJson = JSON.parse((unsubRes.content as Array<{ text: string }>)[0]!.text);
-      expect(unsubJson.removed).toBe(true);
+      const unsubData = unsubRes.structuredContent as { removed: boolean };
+      expect(unsubData.removed).toBe(true);
     } finally {
       await close();
     }

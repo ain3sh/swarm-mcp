@@ -2,6 +2,7 @@ import type { FactoryGateway, RawChildSession, RawHomeWorkstream } from './facto
 import { classifyChildSession, classifySession, type IdentityResolver } from './identity.js';
 import { authorize } from './policy.js';
 import {
+  compactArtifacts,
   workstreamChannelId,
   type ChannelId,
   type SessionArtifact,
@@ -19,13 +20,15 @@ export type PeerRelationship =
   | 'sibling_agent'
   | 'own_agent'
   | 'own_task'
-  | 'other_orchestrator'
+  | 'workstream_orchestrator'
   | 'running_session'
   | 'session';
 
 export interface DiscoverInput {
   callerId: string;
   scope?: DiscoverScope;
+  /** Inspect a specific workstream's orchestrator and non-archived SpawnAgent children. */
+  workstreamId?: string;
   query?: string;
   status?: SessionStatus;
   includeArchived?: boolean;
@@ -45,6 +48,7 @@ export interface DiscoveredPeer {
   attention?: string;
   needsActionCount?: number;
   artifacts: SessionArtifact[];
+  artifactCount: number;
   updatedAt: number;
 }
 
@@ -66,12 +70,12 @@ const RELATIONSHIP_PRIORITY: Record<PeerRelationship, number> = {
   own_agent: 1,
   sibling_agent: 1,
   own_task: 2,
-  other_orchestrator: 3,
+  workstream_orchestrator: 3,
   running_session: 4,
   session: 5,
 };
 
-function matchesQuery(peer: DiscoveredPeer, query: string): boolean {
+function matchesQuery(peer: DiscoveredPeer, fullArtifacts: readonly SessionArtifact[], query: string): boolean {
   const tokens = query
     .trim()
     .toLowerCase()
@@ -86,11 +90,16 @@ function matchesQuery(peer: DiscoveredPeer, query: string): boolean {
     peer.workstreamId ?? '',
     peer.preview ?? '',
     peer.attention ?? '',
-    ...peer.artifacts.flatMap((a) => [a.title ?? '', a.url, a.kind]),
+    ...fullArtifacts.flatMap((a) => [a.title ?? '', a.url, a.kind]),
   ]
     .join(' ')
     .toLowerCase();
   return tokens.every((tok) => haystack.includes(tok));
+}
+
+interface InternalPeer {
+  peer: DiscoveredPeer;
+  fullArtifacts: SessionArtifact[];
 }
 
 function toPeer(
@@ -99,22 +108,27 @@ function toPeer(
   relationship: PeerRelationship,
   policyConfig: SwarmPolicyConfig,
   extra?: { preview?: string; attention?: string; needsActionCount?: number }
-): DiscoveredPeer {
+): InternalPeer {
   const decision = authorize(caller, 'post', { kind: 'dm', peer: identity }, policyConfig);
+  const { artifacts, artifactCount } = compactArtifacts(identity.artifacts, 8);
   return {
-    sessionId: identity.sessionId,
-    kind: identity.kind,
-    title: identity.title,
-    status: identity.status,
-    ...(identity.workstreamId ? { workstreamId: identity.workstreamId } : {}),
-    relationship,
-    canMessage: decision.allowed,
-    archived: identity.archived,
-    ...(extra?.preview ? { preview: extra.preview } : {}),
-    ...(extra?.attention ? { attention: extra.attention } : {}),
-    ...(extra?.needsActionCount !== undefined ? { needsActionCount: extra.needsActionCount } : {}),
-    artifacts: identity.artifacts,
-    updatedAt: identity.updatedAt,
+    peer: {
+      sessionId: identity.sessionId,
+      kind: identity.kind,
+      title: identity.title,
+      status: identity.status,
+      ...(identity.workstreamId ? { workstreamId: identity.workstreamId } : {}),
+      relationship,
+      canMessage: decision.allowed,
+      archived: identity.archived,
+      ...(extra?.preview ? { preview: extra.preview } : {}),
+      ...(extra?.attention ? { attention: extra.attention } : {}),
+      ...(extra?.needsActionCount !== undefined ? { needsActionCount: extra.needsActionCount } : {}),
+      artifacts,
+      artifactCount,
+      updatedAt: identity.updatedAt,
+    },
+    fullArtifacts: identity.artifacts,
   };
 }
 
@@ -125,7 +139,7 @@ export class SwarmDiscoveryService {
     private readonly policyConfig: SwarmPolicyConfig
   ) {}
 
-  private async listOwnChildren(
+  private async listChildren(
     parentId: string,
     includeArchived: boolean
   ): Promise<RawChildSession[]> {
@@ -136,11 +150,11 @@ export class SwarmDiscoveryService {
     });
   }
 
-  private async collectOtherWorkstreams(
+  private async collectWorkstreams(
     caller: SessionIdentity,
-    ownWorkstreamId: string | undefined,
+    excludeWorkstreamId: string | undefined,
     includeArchived: boolean
-  ): Promise<DiscoveredPeer[]> {
+  ): Promise<InternalPeer[]> {
     const [homeRes, wsRes] = await Promise.all([
       this.gateway.listHomeWorkstreams({ limit: 50 }).catch(() => ({
         workstreams: [] as RawHomeWorkstream[],
@@ -158,17 +172,17 @@ export class SwarmDiscoveryService {
     }
 
     const seen = new Set<string>();
-    const peers: DiscoveredPeer[] = [];
+    const peers: InternalPeer[] = [];
 
     for (const raw of wsRes.sessions) {
       const id = classifySession(raw);
       if (id.sessionId === caller.sessionId) continue;
-      if (ownWorkstreamId && id.sessionId === ownWorkstreamId) continue;
+      if (excludeWorkstreamId && id.sessionId === excludeWorkstreamId) continue;
       if (!includeArchived && id.archived) continue;
       seen.add(id.sessionId);
       const hw = homeById.get(id.sessionId);
       peers.push(
-        toPeer(id, caller, 'other_orchestrator', this.policyConfig, {
+        toPeer(id, caller, 'workstream_orchestrator', this.policyConfig, {
           ...(hw?.preview ? { preview: hw.preview } : {}),
           ...(hw?.attention?.kind ? { attention: hw.attention.kind } : {}),
           ...(hw?.needsActionCount !== undefined ? { needsActionCount: hw.needsActionCount } : {}),
@@ -176,11 +190,10 @@ export class SwarmDiscoveryService {
       );
     }
 
-    // Include any workstream returned by home endpoint that wasn't in the first page of listWorkstreams.
     for (const hw of homeRes.workstreams) {
       if (seen.has(hw.sessionId)) continue;
       if (hw.sessionId === caller.sessionId) continue;
-      if (ownWorkstreamId && hw.sessionId === ownWorkstreamId) continue;
+      if (excludeWorkstreamId && hw.sessionId === excludeWorkstreamId) continue;
       const synthetic: SessionIdentity = {
         sessionId: hw.sessionId,
         kind: 'orchestrator',
@@ -194,7 +207,7 @@ export class SwarmDiscoveryService {
         updatedAt: hw.updatedAt,
       };
       peers.push(
-        toPeer(synthetic, caller, 'other_orchestrator', this.policyConfig, {
+        toPeer(synthetic, caller, 'workstream_orchestrator', this.policyConfig, {
           ...(hw.preview ? { preview: hw.preview } : {}),
           ...(hw.attention?.kind ? { attention: hw.attention.kind } : {}),
           ...(hw.needsActionCount !== undefined ? { needsActionCount: hw.needsActionCount } : {}),
@@ -205,74 +218,104 @@ export class SwarmDiscoveryService {
     return peers;
   }
 
-  private async collectRunningSessions(
+  private async collectPlainSessions(
     caller: SessionIdentity,
     alreadySeen: Set<string>,
-    includeArchived: boolean
-  ): Promise<DiscoveredPeer[]> {
+    opts: { runningOnly: boolean; includeArchived: boolean }
+  ): Promise<InternalPeer[]> {
     const res = await this.gateway.listSessions({
       limit: 50,
       excludeSubagents: true,
     });
-    const peers: DiscoveredPeer[] = [];
+    const peers: InternalPeer[] = [];
     for (const raw of res.sessions) {
       if (raw.sessionId === caller.sessionId || alreadySeen.has(raw.sessionId)) continue;
       const id = classifySession(raw);
-      if (!includeArchived && id.archived) continue;
-      if (id.kind !== 'session' || id.status !== 'running') continue;
-      peers.push(toPeer(id, caller, 'running_session', this.policyConfig));
+      if (!opts.includeArchived && id.archived) continue;
+      if (id.kind !== 'session') continue;
+      if (opts.runningOnly && id.status !== 'running') continue;
+      const rel: PeerRelationship = id.status === 'running' ? 'running_session' : 'session';
+      peers.push(toPeer(id, caller, rel, this.policyConfig));
     }
     return peers;
   }
 
+  /**
+   * Discovery is unrestricted for all callers (including plain sessions, SpawnAgents,
+   * and Task subagents). Each returned peer carries `canMessage` reflecting the
+   * caller's exact messaging policy.
+   */
   async discover(input: DiscoverInput): Promise<DiscoverOutput> {
     const caller = await this.identity.resolveRequired(input.callerId, 'Caller');
     const scope: DiscoverScope = input.scope ?? 'auto';
     const includeArchived = input.includeArchived ?? false;
     const limit = Math.min(Math.max(input.limit ?? 30, 1), 100);
 
-    const byId = new Map<string, DiscoveredPeer>();
-    const addPeer = (peer: DiscoveredPeer) => {
-      if (peer.sessionId === caller.sessionId) return;
-      const existing = byId.get(peer.sessionId);
+    const byId = new Map<string, InternalPeer>();
+    const addPeer = (entry: InternalPeer) => {
+      if (entry.peer.sessionId === caller.sessionId) return;
+      const existing = byId.get(entry.peer.sessionId);
       if (
         !existing ||
-        RELATIONSHIP_PRIORITY[peer.relationship] < RELATIONSHIP_PRIORITY[existing.relationship]
+        RELATIONSHIP_PRIORITY[entry.peer.relationship] <
+          RELATIONSHIP_PRIORITY[existing.peer.relationship]
       ) {
-        byId.set(peer.sessionId, peer);
+        byId.set(entry.peer.sessionId, entry);
       }
     };
 
-    let hint: string | undefined;
+    const callerWsId =
+      caller.kind === 'orchestrator' ? (caller.workstreamId ?? caller.sessionId) : caller.workstreamId;
 
-    // Rule 0: Task subagent -> owner only.
-    if (caller.kind === 'task') {
-      if (caller.parentSessionId) {
+    // Targeted workstream drill-down (`discover({ workstreamId })`): show orchestrator + all children.
+    if (input.workstreamId?.trim()) {
+      const targetWsId = input.workstreamId.trim();
+      const [lead, children] = await Promise.all([
+        this.identity.resolve(targetWsId),
+        this.listChildren(targetWsId, includeArchived),
+      ]);
+      if (lead && (includeArchived || !lead.archived)) {
+        const rel: PeerRelationship =
+          callerWsId === targetWsId ? 'orchestrator' : 'workstream_orchestrator';
+        addPeer(toPeer(lead, caller, rel, this.policyConfig));
+      }
+      for (const child of children) {
+        if (child.sessionId === caller.sessionId) continue;
+        const id = classifyChildSession(child, targetWsId);
+        if (id.kind !== 'agent') continue;
+        if (!includeArchived && id.archived) continue;
+        const rel: PeerRelationship =
+          caller.kind === 'orchestrator' && callerWsId === targetWsId
+            ? 'own_agent'
+            : caller.kind === 'agent' && callerWsId === targetWsId
+              ? 'sibling_agent'
+              : 'session';
+        addPeer(
+          toPeer(id, caller, rel, this.policyConfig, {
+            ...(child.attention?.kind ? { attention: child.attention.kind } : {}),
+          })
+        );
+      }
+    } else {
+    // 1. Own lineage / workstream peers when relevant to scope.
+    const wantOwn = scope === 'auto' || scope === 'workstream' || scope === 'all';
+    if (wantOwn) {
+      if (caller.kind === 'task' && caller.parentSessionId) {
         const owner = await this.identity.resolve(caller.parentSessionId);
         if (owner && (includeArchived || !owner.archived)) {
           addPeer(toPeer(owner, caller, 'owner', this.policyConfig));
         }
-      }
-      hint = 'Rule 0: Task subagents can only message their owner session.';
-    }
-
-    // Rule 1: SpawnAgent -> own orchestrator, sibling SpawnAgents in same workstream, and own Task children.
-    if (caller.kind === 'agent') {
-      const wsId = caller.workstreamId;
-      if (wsId) {
-        const [lead, siblings, ownTasks] = await Promise.all([
-          this.identity.resolve(wsId),
-          this.listOwnChildren(wsId, includeArchived),
-          this.listOwnChildren(caller.sessionId, includeArchived).catch(() => []),
+      } else if (caller.kind === 'agent' && callerWsId) {
+        const [lead, siblings] = await Promise.all([
+          this.identity.resolve(callerWsId),
+          this.listChildren(callerWsId, includeArchived),
         ]);
-
         if (lead && (includeArchived || !lead.archived)) {
           addPeer(toPeer(lead, caller, 'orchestrator', this.policyConfig));
         }
-
         for (const child of siblings) {
           if (child.sessionId === caller.sessionId) continue;
-          const id = classifyChildSession(child, wsId);
+          const id = classifyChildSession(child, callerWsId);
           if (id.kind !== 'agent') continue;
           if (!includeArchived && id.archived) continue;
           addPeer(
@@ -281,123 +324,90 @@ export class SwarmDiscoveryService {
             })
           );
         }
-
-        for (const task of ownTasks) {
-          const id = classifyChildSession(task, caller.sessionId);
-          if (id.kind !== 'task') continue;
+      } else if (caller.kind === 'orchestrator' && callerWsId) {
+        const ownChildren = await this.listChildren(callerWsId, includeArchived);
+        for (const child of ownChildren) {
+          const id = classifyChildSession(child, callerWsId);
+          if (id.kind !== 'agent') continue;
           if (!includeArchived && id.archived) continue;
-          addPeer(toPeer(id, caller, 'own_task', this.policyConfig));
+          addPeer(
+            toPeer(id, caller, 'own_agent', this.policyConfig, {
+              ...(child.attention?.kind ? { attention: child.attention.kind } : {}),
+            })
+          );
         }
-      }
-      hint = this.policyConfig.enableBoards && caller.workstreamId
-        ? `Rule 1: Message your orchestrator, sibling agents, or post to ws:${caller.workstreamId}.`
-        : 'Rule 1: Message your orchestrator or any non-archived sibling SpawnAgent in this workstream.';
-    }
-
-    // Rule 2: Orchestrator -> own agents, other workstream orchestrators, and optionally running sessions.
-    if (caller.kind === 'orchestrator') {
-      const ownWsId = caller.workstreamId ?? caller.sessionId;
-      const wantOwn = scope === 'auto' || scope === 'workstream' || scope === 'all';
-      const wantOtherWs = scope === 'auto' || scope === 'workstreams' || scope === 'all';
-      const wantRunning =
-        scope === 'running' ||
-        scope === 'all' ||
-        (scope === 'auto' && this.policyConfig.allowRunningSessions);
-
-      const [ownChildren, otherWs] = await Promise.all([
-        wantOwn ? this.listOwnChildren(ownWsId, includeArchived) : Promise.resolve([]),
-        wantOtherWs
-          ? this.collectOtherWorkstreams(caller, ownWsId, includeArchived)
-          : Promise.resolve([]),
-      ]);
-
-      for (const child of ownChildren) {
-        const id = classifyChildSession(child, ownWsId);
-        if (!includeArchived && id.archived) continue;
-        const rel: PeerRelationship = id.kind === 'agent' ? 'own_agent' : 'own_task';
-        addPeer(
-          toPeer(id, caller, rel, this.policyConfig, {
-            ...(child.attention?.kind ? { attention: child.attention.kind } : {}),
-          })
-        );
-      }
-
-      for (const peer of otherWs) {
-        addPeer(peer);
-      }
-
-      if (wantRunning) {
-        const running = await this.collectRunningSessions(
-          caller,
-          new Set(byId.keys()),
-          includeArchived
-        );
-        for (const peer of running) {
-          addPeer(peer);
-        }
-      }
-
-      hint = this.policyConfig.allowRunningSessions
-        ? 'Rule 2: You can message your own agents, other workstream orchestrators, and running sessions.'
-        : 'Rule 2: You can message your own agents and other workstream orchestrators.';
-    }
-
-    // Standalone plain session.
-    if (caller.kind === 'session') {
-      const ownTasks = await this.listOwnChildren(caller.sessionId, includeArchived).catch(() => []);
-      for (const task of ownTasks) {
-        const id = classifyChildSession(task, caller.sessionId);
-        if (!includeArchived && id.archived) continue;
-        addPeer(toPeer(id, caller, 'own_task', this.policyConfig));
-      }
-      if (this.policyConfig.allowPlainSessions && scope !== 'workstream') {
-        const [otherWs, recent] = await Promise.all([
-          this.collectOtherWorkstreams(caller, undefined, includeArchived),
-          this.gateway.listSessions({ limit: 30, excludeSubagents: true }),
-        ]);
-        for (const ws of otherWs) addPeer(ws);
-        for (const raw of recent.sessions) {
-          if (raw.sessionId === caller.sessionId || byId.has(raw.sessionId)) continue;
-          const id = classifySession(raw);
-          if (!includeArchived && id.archived) continue;
-          addPeer(toPeer(id, caller, 'session', this.policyConfig));
-        }
-      } else {
-        hint =
-          'Standalone sessions can message their own Task children (set SWARM_ALLOW_PLAIN_SESSIONS=1 to message other sessions).';
       }
     }
 
-    let peers = [...byId.values()];
+    // 2. Workstream orchestrators (unrestricted discovery: included in 'auto' for orchestrators,
+    //    plain sessions, and tasks, and whenever query/scope explicitly asks for workstreams/all).
+    const wantWorkstreams =
+      scope === 'workstreams' ||
+      scope === 'all' ||
+      (scope === 'auto' && caller.kind !== 'agent') ||
+      (scope === 'auto' && Boolean(input.query?.trim()));
+
+    if (wantWorkstreams) {
+      const workstreams = await this.collectWorkstreams(caller, callerWsId, includeArchived);
+      for (const ws of workstreams) addPeer(ws);
+    }
+
+    // 3. Plain standalone sessions.
+    const wantPlain =
+      scope === 'running' ||
+      scope === 'all' ||
+      (scope === 'auto' && (caller.kind === 'orchestrator' || caller.kind === 'session'));
+
+    if (wantPlain) {
+      const runningOnly = scope === 'running' || (scope === 'auto' && !input.query?.trim());
+      const plains = await this.collectPlainSessions(caller, new Set(byId.keys()), {
+        runningOnly,
+        includeArchived,
+      });
+      for (const p of plains) addPeer(p);
+    }
+    }
+
+    let entries = [...byId.values()];
     if (input.status) {
-      peers = peers.filter((p) => p.status === input.status);
+      entries = entries.filter((e) => e.peer.status === input.status);
     }
     if (input.query?.trim()) {
-      peers = peers.filter((p) => matchesQuery(p, input.query!));
+      entries = entries.filter((e) => matchesQuery(e.peer, e.fullArtifacts, input.query!));
     }
 
-    peers.sort((a, b) => {
-      if (a.canMessage !== b.canMessage) return a.canMessage ? -1 : 1;
-      const prioDiff = RELATIONSHIP_PRIORITY[a.relationship] - RELATIONSHIP_PRIORITY[b.relationship];
+    entries.sort((a, b) => {
+      if (a.peer.canMessage !== b.peer.canMessage) return a.peer.canMessage ? -1 : 1;
+      const prioDiff =
+        RELATIONSHIP_PRIORITY[a.peer.relationship] - RELATIONSHIP_PRIORITY[b.peer.relationship];
       if (prioDiff !== 0) return prioDiff;
-      return b.updatedAt - a.updatedAt;
+      return b.peer.updatedAt - a.peer.updatedAt;
     });
 
     const boardChannel =
-      this.policyConfig.enableBoards && caller.workstreamId
-        ? workstreamChannelId(caller.workstreamId)
-        : undefined;
+      this.policyConfig.enableBoards && callerWsId ? workstreamChannelId(callerWsId) : undefined;
+
+    const hint =
+      caller.kind === 'task'
+        ? 'Discovery is open, but Task subagents cannot send messages.'
+        : caller.kind === 'agent'
+          ? boardChannel
+            ? `SpawnAgent messaging is scoped to your workstream (orchestrator, non-archived siblings, or ${boardChannel}).`
+            : 'SpawnAgent messaging is scoped to your workstream (orchestrator and non-archived sibling SpawnAgents).'
+          : caller.kind === 'orchestrator'
+            ? 'You can message your own SpawnAgents, any workstream orchestrator, and any standalone session.'
+            : 'You can message any workstream orchestrator and any standalone session (not SpawnAgent children directly).';
 
     return {
       caller: {
         sessionId: caller.sessionId,
         kind: caller.kind,
         title: caller.title,
-        ...(caller.workstreamId ? { workstreamId: caller.workstreamId } : {}),
+        ...(callerWsId ? { workstreamId: callerWsId } : {}),
         ...(boardChannel ? { boardChannel } : {}),
       },
-      peers: peers.slice(0, limit),
-      ...(hint ? { hint } : {}),
+      peers: entries.slice(0, limit).map((e) => e.peer),
+      hint,
     };
   }
 }

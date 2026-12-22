@@ -70,8 +70,6 @@ describe('SwarmMessagingService', () => {
     const boardStore = new MemoryBoardStore();
     const delivery = new DeliverySink(gw, identity);
     const cfg: SwarmPolicyConfig = {
-      allowRunningSessions: false,
-      allowPlainSessions: false,
       enableBoards: true,
       ...policyOverrides,
     };

@@ -13,13 +13,16 @@ function deny(reason: string): PolicyDecision {
 const ALLOW: PolicyDecision = { allowed: true };
 
 /**
- * Canonical authorization rules:
- *   Rule 0: A Task subagent can ONLY talk to its owner (`parentSessionId`).
- *   Rule 1: A SpawnAgent can talk to its orchestrator and other non-archived SpawnAgents
- *           in the same workstream (plus its own workstream board `ws:<id>` when boards are on).
- *   Rule 2: An Orchestrator can talk to its own agents, any other workstream's orchestrator,
- *           and optionally (`allowRunningSessions`) any other running session (plus its own
- *           `ws:<id>` board and cross-workstream `ch:*` topic boards when boards are on).
+ * Canonical messaging authorization rules:
+ *   - Task subagent: NO messaging (neither sender nor recipient).
+ *   - SpawnAgent (`agent`): constrained to intra-workstream (own orchestrator,
+ *     non-archived sibling SpawnAgents in same workstream, and own `ws:<id>` board).
+ *   - Orchestrator: own non-archived SpawnAgents, any other workstream orchestrator,
+ *     and any non-archived plain session (never another workstream's SpawnAgent children
+ *     or Task subagents); plus own `ws:<id>` and `ch:*` boards when enabled.
+ *   - Plain regular session (`session`): same cross-session reach as an orchestrator —
+ *     can message any workstream orchestrator and any non-archived plain session, but
+ *     never a workstream's SpawnAgent children or Task subagents; plus `ch:*` boards.
  */
 export function authorize(
   caller: SessionIdentity,
@@ -27,6 +30,10 @@ export function authorize(
   target: PolicyTarget,
   config: SwarmPolicyConfig
 ): PolicyDecision {
+  if (caller.kind === 'task') {
+    return deny('Task subagents cannot use swarm messaging.');
+  }
+
   if (target.kind === 'dm') {
     const peer = target.peer;
 
@@ -38,17 +45,11 @@ export function authorize(
       return deny(`Recipient "${peer.title}" (${peer.sessionId}) is archived.`);
     }
 
-    // Rule 0: Task subagent -> owner only.
-    if (caller.kind === 'task') {
-      if (caller.parentSessionId && peer.sessionId === caller.parentSessionId) {
-        return ALLOW;
-      }
-      return deny(
-        `Rule 0: Task subagents can only talk to their owner session (${caller.parentSessionId ?? 'unknown'}).`
-      );
+    if (peer.kind === 'task') {
+      return deny('Cannot message Task subagents.');
     }
 
-    // Rule 1: SpawnAgent -> own orchestrator or non-archived sibling SpawnAgent in same workstream.
+    // SpawnAgent -> own orchestrator or non-archived sibling SpawnAgent in same workstream.
     if (caller.kind === 'agent') {
       if (!caller.workstreamId) {
         return deny('SpawnAgent is missing a workstreamId (mission-v2 tag).');
@@ -59,48 +60,31 @@ export function authorize(
       if (peer.kind === 'agent' && peer.workstreamId === caller.workstreamId) {
         return ALLOW;
       }
-      if (peer.kind === 'task' && peer.parentSessionId === caller.sessionId) {
-        return ALLOW;
-      }
       return deny(
-        `Rule 1: SpawnAgent can only talk to its orchestrator (${caller.workstreamId}) or non-archived SpawnAgents in the same workstream.`
+        `SpawnAgent messaging is constrained to its workstream (${caller.workstreamId}): message your orchestrator or a non-archived sibling SpawnAgent.`
       );
     }
 
-    // Rule 2: Orchestrator -> own agents, any other workstream's orchestrator, or (optionally) any running session.
+    // Orchestrator -> own agents, any other workstream orchestrator, or any plain session.
     if (caller.kind === 'orchestrator') {
       const ownWorkstreamId = caller.workstreamId ?? caller.sessionId;
       if (peer.kind === 'agent' && peer.workstreamId === ownWorkstreamId) {
         return ALLOW;
       }
-      if (peer.kind === 'orchestrator') {
-        return ALLOW;
-      }
-      if (peer.kind === 'task' && peer.parentSessionId === caller.sessionId) {
-        return ALLOW;
-      }
-      if (config.allowRunningSessions && peer.kind === 'session' && peer.status === 'running') {
+      if (peer.kind === 'orchestrator' || peer.kind === 'session') {
         return ALLOW;
       }
       return deny(
-        config.allowRunningSessions
-          ? `Rule 2: Orchestrator can only talk to its own agents, another workstream orchestrator, or a running session (target "${peer.title}" is ${peer.kind}, status=${peer.status}).`
-          : `Rule 2: Orchestrator can only talk to its own agents or another workstream orchestrator (target "${peer.title}" is ${peer.kind}; set SWARM_ALLOW_RUNNING_SESSIONS=1 to allow running sessions).`
+        `Cannot message SpawnAgent "${peer.title}" in another workstream (${peer.workstreamId ?? 'unknown'}); message its workstream orchestrator instead.`
       );
     }
 
-    // Plain standalone session.
-    if (config.allowPlainSessions) {
-      if (peer.kind === 'task' && peer.parentSessionId !== caller.sessionId) {
-        return deny('Cannot message a Task subagent owned by another session.');
-      }
-      return ALLOW;
-    }
-    if (peer.kind === 'task' && peer.parentSessionId === caller.sessionId) {
+    // Plain regular session -> any workstream orchestrator or any other plain session (never SpawnAgent children).
+    if (peer.kind === 'orchestrator' || peer.kind === 'session') {
       return ALLOW;
     }
     return deny(
-      'Standalone sessions cannot message workstreams or other sessions by default (set SWARM_ALLOW_PLAIN_SESSIONS=1 to opt in).'
+      `Plain sessions cannot message SpawnAgent children directly (target "${peer.title}" belongs to workstream ${peer.workstreamId ?? 'unknown'}); message its workstream orchestrator instead.`
     );
   }
 
@@ -109,10 +93,6 @@ export function authorize(
     return deny(
       'Message boards (ws:* / ch:*) are disabled in this configuration (set SWARM_BOARDS=1 to enable).'
     );
-  }
-
-  if (caller.kind === 'task') {
-    return deny('Rule 0: Task subagents cannot access message boards; communicate only with your owner.');
   }
 
   if (target.kind === 'ws') {
@@ -127,14 +107,11 @@ export function authorize(
     );
   }
 
-  // Named topic / pub-sub channels (`ch:*`): orchestrators (and opted-in plain sessions) can coordinate across workstreams.
-  if (caller.kind === 'orchestrator') {
-    return ALLOW;
-  }
-  if (caller.kind === 'session' && config.allowPlainSessions) {
+  // Named topic / pub-sub channels (`ch:*`): orchestrators and plain sessions (not intra-workstream SpawnAgents).
+  if (caller.kind === 'orchestrator' || caller.kind === 'session') {
     return ALLOW;
   }
   return deny(
-    `Topic channel ch:${target.slug} requires an orchestrator session (action="${action}").`
+    `Topic channel ch:${target.slug} is not accessible to SpawnAgent children (action="${action}"); use your workstream board ws:${caller.workstreamId ?? 'unknown'}.`
   );
 }
