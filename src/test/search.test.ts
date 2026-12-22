@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { IdentityResolver } from '../core/identity.js';
 import { parseTimestamp, planSearchQuery, SwarmSearchService } from '../sessions/search.js';
-import { buildStandardFixture, IDS } from './fixture.js';
+import { addSharedSessions, buildStandardFixture, IDS } from './fixture.js';
 
 describe('SwarmSearchService (query planner, faceted ranking & 503 resilience)', () => {
   it('planSearchQuery handles multi-term, quoted phrases, and OR branches cleanly', () => {
@@ -74,6 +74,32 @@ describe('SwarmSearchService (query planner, faceted ranking & 503 resilience)',
     await expect(svc.searchSessions({ callerId: IDS.plainRunning, workstreamId: 'current' })).rejects.toThrow(
       /workstream_id="current" requires the calling session to belong to a workstream/
     );
+  });
+
+  it('reports canMessage="unverified" with the hit title for a match the caller does not own', async () => {
+    const gw = buildStandardFixture();
+    addSharedSessions(gw);
+    const updatedAt = Date.now() - 5_000;
+    gw.searchSessions = async () => ({
+      sessions: [
+        {
+          sessionId: IDS.sharedSlack,
+          title: 'Slack: rollout plan',
+          updatedAt,
+          hits: [{ messageId: 'm-shared-1', snippet: 'rollout plan for the shared channel' }],
+        },
+      ],
+    });
+
+    const svc = new SwarmSearchService(gw, new IdentityResolver(gw));
+    const res = await svc.searchSessions({ callerId: IDS.plainIdle, query: 'rollout' });
+    expect(res.results).toHaveLength(1);
+    expect(res.results[0]).toMatchObject({
+      sessionId: IDS.sharedSlack,
+      kind: 'session',
+      title: 'Slack: rollout plan',
+      canMessage: 'unverified',
+    });
   });
 
   it('degrades gracefully when backend /api/v0/sessions/search returns 503 timeout, still returning fast title/workstream hits', async () => {

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { IdentityResolver } from '../core/identity.js';
 import type { SwarmPolicyConfig } from '../core/types.js';
 import { SwarmDiscoveryService } from '../sessions/discover.js';
-import { buildStandardFixture, IDS } from './fixture.js';
+import { addSharedSessions, buildStandardFixture, IDS } from './fixture.js';
 
 const BASE_POLICY: SwarmPolicyConfig = { enableBoards: false };
 
@@ -82,5 +82,37 @@ describe('SwarmDiscoveryService (unrestricted discovery + accurate canMessage)',
     expect(byId.get(IDS.wsB)?.artifacts[0]?.kind).toBe('pull_request');
     expect(byId.get(IDS.plainRunning)?.relationship).toBe('running_session');
     expect(byId.get(IDS.plainRunning)?.canMessage).toBe(true);
+  });
+
+  it('reports canMessage="unverified" for workstreams shared with the caller and trusts getSession over listing pages', async () => {
+    const gw = buildStandardFixture();
+    addSharedSessions(gw);
+    const svc = new SwarmDiscoveryService(gw, new IdentityResolver(gw), BASE_POLICY);
+
+    const out = await svc.discover({ callerId: IDS.plainIdle, scope: 'workstreams' });
+    const shared = out.peers.find((p) => p.sessionId === IDS.sharedWs);
+    expect(shared).toMatchObject({
+      kind: 'orchestrator',
+      title: 'Brain Homepage',
+      preview: 'Shared homepage redesign',
+      relationship: 'workstream_orchestrator',
+      canMessage: 'unverified',
+    });
+    expect(out.peers.at(-1)?.sessionId).toBe(IDS.sharedWs);
+    expect(out.hint).toContain('canMessage="unverified"');
+
+    const tree = await svc.discover({ callerId: IDS.plainIdle, workstreamId: IDS.sharedWs });
+    expect(tree.peers.map((p) => [p.sessionId, p.kind, p.canMessage])).toEqual([
+      [IDS.sharedWs, 'orchestrator', 'unverified'],
+      [IDS.sharedWsAgent, 'agent', false],
+    ]);
+
+    // An owned workstream that only the home page lists is still owned.
+    gw.listWorkstreams = async () => ({ sessions: [], hasMore: false });
+    const paged = await new SwarmDiscoveryService(gw, new IdentityResolver(gw), BASE_POLICY).discover({
+      callerId: IDS.plainIdle,
+      scope: 'workstreams',
+    });
+    expect(paged.peers.find((p) => p.sessionId === IDS.wsB)?.canMessage).toBe(true);
   });
 });

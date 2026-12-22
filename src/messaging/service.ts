@@ -101,7 +101,7 @@ export class SwarmMessagingService {
   }
 
   async sendMessage(input: SendMessageInput): Promise<SendMessageOutput> {
-    const caller = await this.identity.resolveRequired(input.callerId, 'Caller');
+    const caller = await this.identity.resolveCaller(input.callerId);
     const rawTarget = normalizeSessionId(input.to);
 
     // Case 1: Session UUID (or Factory session URL) -> 1:1 DM.
@@ -221,7 +221,7 @@ export class SwarmMessagingService {
   }
 
   async readMessages(input: ReadMessagesInput): Promise<ReadMessagesOutput> {
-    const caller = await this.identity.resolveRequired(input.callerId, 'Caller');
+    const caller = await this.identity.resolveCaller(input.callerId);
     const rawTarget = input.target.trim();
     const limit = Math.min(Math.max(input.limit ?? 30, 1), 100);
 
@@ -285,7 +285,7 @@ export class SwarmMessagingService {
   }
 
   async subscribeChannel(input: SubscribeChannelInput): Promise<Subscription> {
-    const caller = await this.identity.resolveRequired(input.callerId, 'Caller');
+    const caller = await this.identity.resolveCaller(input.callerId);
     const parsed = parseChannelId(input.channel.trim());
     if (!parsed) {
       throw new Error(`Invalid channel "${input.channel}". Use ws:<workstreamId> or ch:<topic>.`);
@@ -317,7 +317,7 @@ export class SwarmMessagingService {
     channel: string,
     threadId?: string
   ): Promise<boolean> {
-    const caller = await this.identity.resolveRequired(callerId, 'Caller');
+    const caller = await this.identity.resolveCaller(callerId);
     const parsed = parseChannelId(channel.trim());
     if (!parsed) {
       throw new Error(`Invalid channel "${channel}". Use ws:<workstreamId> or ch:<topic>.`);
@@ -330,7 +330,7 @@ export class SwarmMessagingService {
   }
 
   async listChannels(callerId: string): Promise<ChannelRecord[]> {
-    const caller = await this.identity.resolveRequired(callerId, 'Caller');
+    const caller = await this.identity.resolveCaller(callerId);
     const spaceIds: string[] = [];
     if (caller.spaceId) spaceIds.push(caller.spaceId);
     else if (caller.workstreamId) {

@@ -22,7 +22,7 @@ export function registerSendMessageTool(
       {
         title: 'Send Swarm Message',
         description:
-          'Send an async one-way direct message to a session UUID/URL or post to a board channel (`ws:<workstreamId>` or `ch:<slug>`). Queues if the recipient is running, wakes if idle; replies arrive later as `[swarm ...]` turns, never inline. SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents). Task subagents cannot send messages.',
+          'Send an async one-way direct message to a session UUID/URL or post to a board channel (`ws:<workstreamId>` or `ch:<slug>`). Queues if the recipient is running, wakes if idle; replies arrive later as `[swarm ...]` turns, never inline. SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents). Task subagents cannot send messages. A session you do not own (for example one shared with you) is posted as-is, and Factory\'s refusal comes back verbatim.',
         inputSchema: z
           .object({
             to: z
@@ -89,7 +89,7 @@ export function registerSendMessageTool(
     {
       title: 'Send Swarm Message',
       description:
-        'Send an async one-way direct message to a session UUID or Factory session URL. Queues if the recipient is running, wakes if idle; replies arrive later as `[swarm ...]` turns, never inline. SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents). Task subagents cannot send messages.',
+        'Send an async one-way direct message to a session UUID or Factory session URL. Queues if the recipient is running, wakes if idle; replies arrive later as `[swarm ...]` turns, never inline. SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents). Task subagents cannot send messages. A session you do not own (for example one shared with you) is posted as-is, and Factory\'s refusal comes back verbatim.',
       inputSchema: z
         .object({
           to: z

@@ -3,6 +3,12 @@ import { z } from 'zod';
 export const sessionKindSchema = z.enum(['task', 'agent', 'orchestrator', 'session']);
 export const sessionStatusSchema = z.enum(['idle', 'pending', 'running']);
 
+export const messageReachSchema = z
+  .union([z.boolean(), z.literal('unverified')])
+  .describe(
+    'true: send_message will deliver. false: swarm policy refuses it. "unverified": a session you do not own; send_message posts and returns Factory\'s verdict.'
+  );
+
 export const artifactSchema = z.object({
   id: z.string(),
   url: z.string(),
@@ -45,7 +51,7 @@ export const discoveredPeerSchema = z.object({
     'running_session',
     'session',
   ]),
-  canMessage: z.boolean(),
+  canMessage: messageReachSchema,
   archived: z.boolean(),
   preview: z.string().optional(),
   attention: z.string().optional(),

@@ -20,6 +20,8 @@ function findMissionTag(tags: RawSessionTag[] | undefined): Record<string, strin
  * - `agent`: mission-v2 tag with kind === 'agent' (a SpawnAgent inside a workstream)
  * - `task`: non-workstream child session with parent_session_id set (a Task subagent)
  * - `session`: standalone top-level session (or Personal Partner)
+ *
+ * Every `RawSession` comes from an owner-scoped v0 read, so the result is always `owned`.
  */
 export function classifySession(raw: RawSession): SessionIdentity {
   const tags = raw.tags ?? raw.sessionSettings?.tags;
@@ -53,6 +55,7 @@ export function classifySession(raw: RawSession): SessionIdentity {
   return {
     sessionId: raw.sessionId,
     kind,
+    owned: true,
     title: raw.title?.trim() || 'Untitled session',
     status: raw.status,
     ...(workstreamId ? { workstreamId } : {}),
@@ -69,9 +72,11 @@ export function classifySession(raw: RawSession): SessionIdentity {
   };
 }
 
+/** Children share their workstream's owner, so `owned` is the parent workstream's. */
 export function classifyChildSession(
   raw: RawChildSession,
-  parentWorkstreamId: string
+  parentWorkstreamId: string,
+  owned: boolean
 ): SessionIdentity {
   const missionMeta = findMissionTag(raw.tags);
   const missionKind = missionMeta?.kind;
@@ -89,6 +94,7 @@ export function classifyChildSession(
   return {
     sessionId: raw.sessionId,
     kind,
+    owned,
     title: raw.title?.trim() || 'Untitled agent',
     status: raw.status,
     ...(workstreamId ? { workstreamId } : {}),
@@ -101,6 +107,31 @@ export function classifyChildSession(
     messageCount: 0,
     createdAt: raw.createdAt,
     updatedAt: raw.updatedAt,
+  };
+}
+
+/**
+ * Identity for a session the caller does not own: only what a listing revealed about it
+ * (`known`) is filled in, and every post or read is left for Factory to admit or refuse.
+ */
+export function unownedIdentity(
+  sessionId: string,
+  known?: Partial<
+    Pick<SessionIdentity, 'kind' | 'title' | 'status' | 'workstreamId' | 'createdAt' | 'updatedAt'>
+  >
+): SessionIdentity {
+  return {
+    kind: 'session',
+    title: 'Untitled session',
+    status: 'idle',
+    archived: false,
+    artifacts: [],
+    messageCount: 0,
+    createdAt: 0,
+    updatedAt: 0,
+    ...known,
+    sessionId,
+    owned: false,
   };
 }
 
@@ -122,10 +153,7 @@ export class IdentityResolver {
     this.ttlMs = options?.ttlMs ?? DEFAULT_CACHE_TTL_MS;
   }
 
-  invalidate(sessionId: string): void {
-    this.sessionCache.delete(sessionId);
-  }
-
+  /** `null` only when the session does not exist; a session the caller cannot read resolves unowned. */
   async resolve(sessionId: string, opts?: { fresh?: boolean }): Promise<SessionIdentity | null> {
     const now = Date.now();
     if (!opts?.fresh) {
@@ -135,42 +163,41 @@ export class IdentityResolver {
       }
     }
     const raw = await this.gateway.getSession(sessionId);
-    const identity = raw ? classifySession(raw) : null;
+    const identity =
+      raw === null ? null : raw === 'forbidden' ? unownedIdentity(sessionId) : classifySession(raw);
     this.sessionCache.set(sessionId, { value: identity, expiresAt: now + this.ttlMs });
     return identity;
+  }
+
+  /**
+   * Resolves a session already known to lead a workstream, so an unowned one keeps its
+   * `orchestrator` role and whatever a listing revealed (`known`).
+   */
+  async resolveWorkstream(
+    workstreamId: string,
+    known?: Partial<Pick<SessionIdentity, 'title' | 'status' | 'createdAt' | 'updatedAt'>>
+  ): Promise<SessionIdentity | null> {
+    const identity = await this.resolve(workstreamId);
+    if (!identity || identity.owned) return identity;
+    return unownedIdentity(workstreamId, { ...known, kind: 'orchestrator', workstreamId });
   }
 
   async resolveRequired(sessionId: string, label: string): Promise<SessionIdentity> {
     const identity = await this.resolve(sessionId);
     if (!identity) {
-      throw new Error(`${label} session "${sessionId}" was not found or is inaccessible.`);
+      throw new Error(`${label} session "${sessionId}" was not found.`);
     }
     return identity;
   }
 
-  async resolveWorkstreamAgents(
-    workstreamId: string,
-    opts?: { includeArchived?: boolean }
-  ): Promise<SessionIdentity[]> {
-    const children = await this.gateway.listChildSessions(workstreamId, {
-      includeArtifacts: true,
-      includeAttention: true,
-      includeArchived: opts?.includeArchived ?? false,
-    });
-    const out: SessionIdentity[] = [];
-    const now = Date.now();
-    for (const child of children) {
-      const id = classifyChildSession(child, workstreamId);
-      if (id.kind !== 'agent') continue;
-      if (!opts?.includeArchived && id.archived) continue;
-      // Preserve spaceId/model if a fuller getSession entry is already warm.
-      const existing = this.sessionCache.get(id.sessionId);
-      if (!existing || existing.expiresAt <= now) {
-        this.sessionCache.set(id.sessionId, { value: id, expiresAt: now + this.ttlMs });
-      }
-      out.push(id);
+  /** The caller's role gates every policy decision, so a caller whose role is unreadable is refused. */
+  async resolveCaller(sessionId: string): Promise<SessionIdentity> {
+    const caller = await this.resolveRequired(sessionId, 'Caller');
+    if (!caller.owned) {
+      throw new Error(
+        `Caller session "${sessionId}" is not owned by the FACTORY_API_KEY user, so its swarm role cannot be checked.`
+      );
     }
-    return out;
+    return caller;
   }
-
 }

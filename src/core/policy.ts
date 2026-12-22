@@ -1,4 +1,5 @@
 import type {
+  MessageReach,
   PolicyAction,
   PolicyDecision,
   PolicyTarget,
@@ -114,4 +115,14 @@ export function authorize(
   return deny(
     `Topic channel ch:${target.slug} is not accessible to SpawnAgent children (action="${action}"); use your workstream board ws:${caller.workstreamId ?? 'unknown'}.`
   );
+}
+
+/** The `canMessage` that `discover` and `search_sessions` report for a peer. */
+export function messageReach(
+  caller: SessionIdentity,
+  peer: SessionIdentity,
+  config: SwarmPolicyConfig
+): MessageReach {
+  if (!authorize(caller, 'post', { kind: 'dm', peer }, config).allowed) return false;
+  return peer.owned ? true : 'unverified';
 }

@@ -22,6 +22,9 @@ export const IDS = {
   taskOfA1: '11111111-1111-4111-8111-1111111111b1',
   wsB: '22222222-2222-4222-8222-222222222222',
   agentB1: '22222222-2222-4222-8222-2222222222b1',
+  sharedSlack: '44444444-4444-4444-8444-444444444441',
+  sharedWs: '44444444-4444-4444-8444-444444444442',
+  sharedWsAgent: '44444444-4444-4444-8444-4444444444b1',
   plainRunning: '33333333-3333-4333-8333-333333333331',
   plainIdle: '33333333-3333-4333-8333-333333333332',
   taskOfPlain: '33333333-3333-4333-8333-333333333333',
@@ -115,6 +118,8 @@ export class FakeFactoryGateway implements FactoryGateway {
   readonly homeWorkstreams = new Map<string, RawHomeWorkstream>();
   readonly transcripts = new Map<string, RawMessage[]>();
   readonly postedMessages: PostMessageParams[] = [];
+  /** Sessions that exist but the caller does not own; `postError` is Factory's refusal of a post. */
+  readonly foreignSessions = new Map<string, { postError?: string }>();
 
   readonly spaces = new Map<string, ContextSpaceInfo>();
   readonly docs = new Map<string, StoredDoc>();
@@ -186,7 +191,8 @@ export class FakeFactoryGateway implements FactoryGateway {
     if (s) s.messageCount = list.length;
   }
 
-  async getSession(sessionId: string): Promise<RawSession | null> {
+  async getSession(sessionId: string): Promise<RawSession | 'forbidden' | null> {
+    if (this.foreignSessions.has(sessionId)) return 'forbidden';
     return this.sessions.get(sessionId) ?? null;
   }
 
@@ -276,6 +282,8 @@ export class FakeFactoryGateway implements FactoryGateway {
   }
 
   async postMessage(params: PostMessageParams): Promise<PostMessageOutput> {
+    const refusal = this.foreignSessions.get(params.sessionId)?.postError;
+    if (refusal) throw new Error(refusal);
     this.postedMessages.push(params);
     const target = this.sessions.get(params.sessionId);
     const messageId = `msg_${randomUUID().slice(0, 8)}`;
@@ -457,4 +465,35 @@ export function buildStandardFixture(): FakeFactoryGateway {
   gw.addSession(makeSession({ sessionId: IDS.plainIdle, title: 'Old Scratch Session', status: 'idle' }));
   gw.addSession(makeTask(IDS.taskOfPlain, IDS.plainRunning, 'Subagent grep'));
   return gw;
+}
+
+export const NOT_AUTHORIZED_POST =
+  'Factory API postMessage failed (403): User is not authorized to access session';
+
+/**
+ * Sessions owned by someone else: a shared Org Default session the backend admits posts to,
+ * and a person-owned workstream shared to the caller's home that it refuses.
+ */
+export function addSharedSessions(gw: FakeFactoryGateway): void {
+  const now = Date.now();
+  gw.foreignSessions.set(IDS.sharedSlack, {});
+  gw.foreignSessions.set(IDS.sharedWs, { postError: NOT_AUTHORIZED_POST });
+  gw.homeWorkstreams.set(IDS.sharedWs, {
+    sessionId: IDS.sharedWs,
+    title: 'Brain Homepage',
+    status: 'idle',
+    preview: 'Shared homepage redesign',
+    createdAt: now - 120_000,
+    updatedAt: now - 1_000,
+  });
+  gw.children.set(IDS.sharedWs, [
+    {
+      sessionId: IDS.sharedWsAgent,
+      title: 'Homepage Worker',
+      status: 'running',
+      createdAt: now - 60_000,
+      updatedAt: now - 1_000,
+      tags: [{ name: 'mission-v2', metadata: { kind: 'agent', missionId: IDS.sharedWs } }],
+    },
+  ]);
 }

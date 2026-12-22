@@ -3,12 +3,18 @@ import type {
   RawSearchHit,
   RawSession,
 } from '../core/gateway.js';
-import { classifySession, type IdentityResolver } from '../core/identity.js';
-import { authorize } from '../core/policy.js';
+import {
+  classifyChildSession,
+  classifySession,
+  unownedIdentity,
+  type IdentityResolver,
+} from '../core/identity.js';
+import { messageReach } from '../core/policy.js';
 import {
   compactArtifacts,
   formatIsoTimestamp,
   normalizeSessionId,
+  type MessageReach,
   type SessionArtifact,
   type SessionIdentity,
   type SessionKind,
@@ -40,7 +46,7 @@ export interface SearchSessionMatch {
   title: string;
   status: SessionStatus;
   workstreamId?: string;
-  canMessage?: boolean;
+  canMessage?: MessageReach;
   archived: boolean;
   model?: string;
   artifacts: SessionArtifact[];
@@ -302,8 +308,9 @@ export class SwarmSearchService {
       const resolved = await Promise.all(
         missing.slice(0, 20).map((id) => this.identity.resolve(id).catch(() => null))
       );
+      // An unowned resolution knows less than the search hit, so ranking rebuilds it from the hit.
       for (const id of resolved) {
-        if (id) result.set(id.sessionId, id);
+        if (id?.owned) result.set(id.sessionId, id);
       }
     }
     return result;
@@ -366,7 +373,7 @@ export class SwarmSearchService {
     const updatedBefore = parseTimestamp(input.until);
     const includeArchived = input.includeArchived ?? true;
 
-    const caller = input.callerId ? await this.identity.resolve(input.callerId).catch(() => null) : null;
+    const caller = input.callerId ? await this.identity.resolveCaller(input.callerId).catch(() => null) : null;
     const callerWorkstreamId = caller?.workstreamId ?? (caller?.kind === 'orchestrator' ? caller.sessionId : undefined);
 
     let targetWorkstreamId = input.workstreamId?.trim();
@@ -498,49 +505,34 @@ export class SwarmSearchService {
       }
     } else {
       // Facet-only browse mode when no query string is supplied.
-      const browseSessions: RawSession[] = [];
+      const browse: SessionIdentity[] = [];
       if (targetWorkstreamId) {
-        const [wsSession, children] = await Promise.all([
-          this.gateway.getSession(targetWorkstreamId),
+        const [lead, children] = await Promise.all([
+          this.identity.resolveWorkstream(targetWorkstreamId),
           this.gateway.listChildSessions(targetWorkstreamId, {
             includeArtifacts: true,
             includeArchived,
           }),
         ]);
-        if (wsSession) browseSessions.push(wsSession);
+        if (lead) browse.push(lead);
         for (const ch of children) {
-          browseSessions.push({
-            sessionId: ch.sessionId,
-            ...(ch.title ? { title: ch.title } : {}),
-            status: ch.status,
-            messageCount: 0,
-            createdAt: ch.createdAt,
-            updatedAt: ch.updatedAt,
-            ...(ch.tags ? { tags: ch.tags } : {}),
-            ...(ch.artifacts ? { artifacts: ch.artifacts } : {}),
-            ...(typeof ch.archivedAt === 'number'
-              ? { archived: true, archivedAt: ch.archivedAt }
-              : { archived: ch.computerDeleted === true }),
-          });
+          browse.push(classifyChildSession(ch, targetWorkstreamId, lead?.owned ?? false));
         }
       } else if (input.kind === 'orchestrator') {
         const wsPage = await this.gateway.listWorkstreams({ limit: 50 });
-        browseSessions.push(...wsPage.sessions);
+        browse.push(...wsPage.sessions.map(classifySession));
       } else {
         const listPage = await this.gateway.listSessions({
           limit: 50,
           ...(updatedAfter !== undefined ? { updatedAfter } : {}),
           ...(updatedBefore !== undefined ? { updatedBefore } : {}),
         });
-        browseSessions.push(...listPage.sessions);
+        browse.push(...listPage.sessions.map(classifySession));
       }
 
-      for (const raw of browseSessions) {
-        preloaded.set(raw.sessionId, classifySession(raw));
-        upsertCandidate(raw.sessionId, {
-          ...(raw.title ? { title: raw.title } : {}),
-          updatedAt: raw.updatedAt,
-        });
+      for (const id of browse) {
+        preloaded.set(id.sessionId, id);
+        upsertCandidate(id.sessionId, { title: id.title, updatedAt: id.updatedAt });
       }
     }
 
@@ -548,17 +540,12 @@ export class SwarmSearchService {
 
     const ranked: SearchSessionMatch[] = [];
     for (const [sessionId, cand] of candidates) {
-      const session: SessionIdentity = hydrated.get(sessionId) ?? {
-        sessionId,
-        kind: 'session',
-        title: cand.fallbackTitle?.trim() || 'Untitled session',
-        status: 'idle',
-        archived: false,
-        artifacts: [],
-        messageCount: 0,
-        createdAt: 0,
-        updatedAt: cand.fallbackUpdatedAt,
-      };
+      const session =
+        hydrated.get(sessionId) ??
+        unownedIdentity(sessionId, {
+          ...(cand.fallbackTitle?.trim() ? { title: cand.fallbackTitle.trim() } : {}),
+          updatedAt: cand.fallbackUpdatedAt,
+        });
 
       if (!includeArchived && session.archived) continue;
       if (input.kind && session.kind !== input.kind) continue;
@@ -593,9 +580,7 @@ export class SwarmSearchService {
       });
 
       const { artifacts, artifactCount } = compactArtifacts(session.artifacts, 8);
-      const canMessage = caller
-        ? authorize(caller, 'post', { kind: 'dm', peer: session }, this.policyConfig).allowed
-        : undefined;
+      const canMessage = caller ? messageReach(caller, session, this.policyConfig) : undefined;
       ranked.push({
         sessionId: session.sessionId,
         kind: session.kind,

@@ -152,7 +152,12 @@ export interface ContextDocMeta {
  * All SDK/API calls go through here so every module is testable without network I/O.
  */
 export interface FactoryGateway {
-  getSession(sessionId: string): Promise<RawSession | null>;
+  /**
+   * `null` when the session does not exist (404); `'forbidden'` when it exists but the
+   * caller does not own it (403), which still leaves shared-membership reads and posts
+   * for the backend to admit.
+   */
+  getSession(sessionId: string): Promise<RawSession | 'forbidden' | null>;
   listSessions(params?: {
     limit?: number;
     cursor?: string;
@@ -205,13 +210,17 @@ export interface FactoryGateway {
 }
 
 function formatApiError(op: string, error: unknown, status?: number): Error {
+  const body = typeof error === 'object' && error !== null ? (error as Record<string, unknown>) : {};
   const detail =
-    typeof error === 'object' && error !== null && 'detail' in error
-      ? String((error as { detail: unknown }).detail)
-      : typeof error === 'object' && error !== null && 'message' in error
-        ? String((error as { message: unknown }).message)
+    'detail' in body
+      ? String(body.detail)
+      : 'message' in body
+        ? String(body.message)
         : JSON.stringify(error);
-  const err = new Error(`Factory API ${op} failed${status ? ` (${status})` : ''}: ${detail}`);
+  const verdict = [status, typeof body.code === 'string' ? body.code : undefined]
+    .filter((part) => part !== undefined)
+    .join(' ');
+  const err = new Error(`Factory API ${op} failed${verdict ? ` (${verdict})` : ''}: ${detail}`);
   if (status !== undefined) {
     (err as Error & { status?: number }).status = status;
   }
@@ -281,11 +290,12 @@ export class SdkFactoryGateway implements FactoryGateway {
   private readonly client: ReturnType<typeof createFactoryClient>;
   private readonly apiKey: string;
 
-  constructor(options: { apiKey: string }) {
+  constructor(options: { apiKey: string; fetch?: typeof fetch }) {
     this.apiKey = options.apiKey;
     this.client = createFactoryClient({
       apiKey: options.apiKey,
       baseUrl: DEFAULT_BASE_URL,
+      ...(options.fetch ? { fetch: options.fetch } : {}),
     });
   }
 
@@ -296,13 +306,14 @@ export class SdkFactoryGateway implements FactoryGateway {
     };
   }
 
-  async getSession(sessionId: string): Promise<RawSession | null> {
+  async getSession(sessionId: string): Promise<RawSession | 'forbidden' | null> {
     const res = await getSession({
       client: this.client,
       path: { sessionId },
     });
     if (res.error !== undefined) {
       if (res.response?.status === 404) return null;
+      if (res.response?.status === 403) return 'forbidden';
       throw formatApiError('getSession', res.error, res.response?.status);
     }
     return normalizeRawSession(res.data as unknown as Record<string, unknown>);

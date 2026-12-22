@@ -5,7 +5,7 @@ import { workstreamChannelId, type SwarmPolicyConfig } from '../core/types.js';
 import { MemoryBoardStore } from '../messaging/board-store.js';
 import { buildApiSender, DeliverySink, formatSwarmEnvelope } from '../messaging/envelope.js';
 import { SwarmMessagingService } from '../messaging/service.js';
-import { buildStandardFixture, IDS } from './fixture.js';
+import { addSharedSessions, buildStandardFixture, IDS, NOT_AUTHORIZED_POST } from './fixture.js';
 
 describe('Delivery envelope and sender attribution', () => {
   it('formats self-contained DM and board swarm envelopes without phantom DM msg handles', () => {
@@ -120,6 +120,33 @@ describe('SwarmMessagingService', () => {
       body: 'PR #101 ready for review.',
     });
     expect(ownLead.deliveries[0]?.status).toBe('delivered');
+  });
+
+  it('posts to sessions the caller does not own and returns Factory refusals verbatim', async () => {
+    const { gw, svc } = setup({ enableBoards: false });
+    addSharedSessions(gw);
+
+    const admitted = await svc.sendMessage({
+      callerId: IDS.plainIdle,
+      to: IDS.sharedSlack,
+      body: 'Status on the rollout?',
+    });
+    expect(admitted.deliveries[0]?.status).toBe('delivered');
+    expect(gw.postedMessages.map((p) => p.sessionId)).toEqual([IDS.sharedSlack]);
+
+    await expect(
+      svc.sendMessage({ callerId: IDS.wsA, to: IDS.sharedWs, body: 'Sync on homepage?' })
+    ).rejects.toThrow(
+      `Failed to deliver message to "Untitled session" (${IDS.sharedWs}): ${NOT_AUTHORIZED_POST}`
+    );
+
+    await expect(
+      svc.sendMessage({ callerId: IDS.agentA1, to: IDS.sharedSlack, body: 'Escaping my workstream' })
+    ).rejects.toThrow(/Policy denied: SpawnAgent messaging is constrained/);
+    await expect(
+      svc.sendMessage({ callerId: IDS.sharedSlack, to: IDS.plainIdle, body: 'Role unknown' })
+    ).rejects.toThrow(/its swarm role cannot be checked/);
+    expect(gw.postedMessages).toHaveLength(1);
   });
 
   it('rejects non-board targets on readMessages and invalid targets on sendMessage', async () => {

@@ -11,7 +11,18 @@ export interface SessionArtifact {
 
 export interface SessionIdentity {
   sessionId: string;
+  /**
+   * The swarm role. A session the caller does not own has no readable role unless a listing
+   * revealed one, so it is addressed as a plain `session` and Factory decides on each post.
+   */
   kind: SessionKind;
+  /**
+   * True only when an owner-scoped Factory read (`getSession`, `listSessions`,
+   * `listWorkstreams`, or a child listing under an owned workstream) returned the session.
+   * Otherwise the caller may still reach it through shared membership, which only the
+   * backend can confirm.
+   */
+  owned: boolean;
   title: string;
   status: SessionStatus;
   /** Workstream orchestrator session ID (self for orchestrator, lead for SpawnAgent). */
@@ -175,6 +186,13 @@ export type PolicyTarget =
 export type PolicyDecision =
   | { allowed: true }
   | { allowed: false; reason: string };
+
+/**
+ * What `send_message` will do for a peer: `false` when swarm policy refuses it, `true` when
+ * policy allows a peer the caller owns, and `'unverified'` when policy allows a peer the
+ * caller does not own, so only Factory's answer to the post can tell.
+ */
+export type MessageReach = boolean | 'unverified';
 
 export interface SwarmPolicyConfig {
   /** Enable ws:* and ch:* message boards, threads, and pub/sub tools. */
