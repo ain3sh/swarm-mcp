@@ -471,8 +471,8 @@ export const NOT_AUTHORIZED_POST =
   'Factory API postMessage failed (403): User is not authorized to access session';
 
 /**
- * Sessions owned by someone else: a shared Org Default session the backend admits posts to,
- * and a person-owned workstream shared to the caller's home that it refuses.
+ * Sessions whose metadata Factory withholds: a shared Org Default session the backend admits
+ * posts to, and a workstream shared to the caller's home that it refuses.
  */
 export function addSharedSessions(gw: FakeFactoryGateway): void {
   const now = Date.now();

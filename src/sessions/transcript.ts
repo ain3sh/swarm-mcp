@@ -43,7 +43,7 @@ export interface ReadSessionOutput {
   session: {
     sessionId: string;
     kind: SessionKind;
-    owned: boolean;
+    verified: boolean;
     title: string;
     status: SessionStatus;
     workstreamId?: string;
@@ -163,7 +163,7 @@ export class SwarmTranscriptService {
     const sessionSummary = {
       sessionId: session.sessionId,
       kind: session.kind,
-      owned: session.owned,
+      verified: session.verified,
       title: session.title,
       status: session.status,
       ...(session.workstreamId ? { workstreamId: session.workstreamId } : {}),

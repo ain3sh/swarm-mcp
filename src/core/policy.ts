@@ -124,5 +124,5 @@ export function messageReach(
   config: SwarmPolicyConfig
 ): MessageReach {
   if (!authorize(caller, 'post', { kind: 'dm', peer }, config).allowed) return false;
-  return peer.owned ? true : 'unverified';
+  return peer.verified ? true : 'unverified';
 }

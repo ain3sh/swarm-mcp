@@ -79,7 +79,7 @@ npm start
 | **`orchestrator`** *(Workstream lead)* | Unrestricted | Own non-archived `SpawnAgent`s + any workstream orchestrator + any regular session *(never foreign `SpawnAgent`s or `task`s)* | Own `ws:<workstreamId>` + any `ch:<slug>` |
 | **`session`** *(Plain regular session)* | Unrestricted | Any workstream orchestrator + any regular session *(never `SpawnAgent` children or `task`s)* | Any `ch:<slug>` |
 
-Swarm policy only narrows what Factory allows; it never claims access that Factory hasn't confirmed. A session you don't own (a Slack session shared in your org, or a workstream someone shared with you) has no readable role, so swarm treats it as a regular session: `send_message` posts to it and returns Factory's refusal verbatim (status, code, and detail) when Factory says no. `discover` and `search_sessions` report such peers with `canMessage: "unverified"` rather than `true`.
+Swarm policy only narrows what Factory allows; it never claims access that Factory hasn't confirmed. A session whose metadata Factory withholds from you (`getSession` answers 403, as it does today for a Slack session shared in your org or a workstream someone shared with you) has no readable role, so swarm treats it as a regular session: `send_message` posts to it and returns Factory's refusal verbatim (status, code, and detail) when Factory says no. `discover` and `search_sessions` report such peers with `canMessage: "unverified"` rather than `true`.
 
 ---
 

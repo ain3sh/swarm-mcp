@@ -6,7 +6,7 @@ import type {
 import {
   classifyChildSession,
   classifySession,
-  unownedIdentity,
+  unverifiedIdentity,
   type IdentityResolver,
 } from '../core/identity.js';
 import { messageReach } from '../core/policy.js';
@@ -308,9 +308,9 @@ export class SwarmSearchService {
       const resolved = await Promise.all(
         missing.slice(0, 20).map((id) => this.identity.resolve(id).catch(() => null))
       );
-      // An unowned resolution knows less than the search hit, so ranking rebuilds it from the hit.
+      // An unverified resolution knows less than the search hit, so ranking rebuilds it from the hit.
       for (const id of resolved) {
-        if (id?.owned) result.set(id.sessionId, id);
+        if (id?.verified) result.set(id.sessionId, id);
       }
     }
     return result;
@@ -516,7 +516,7 @@ export class SwarmSearchService {
         ]);
         if (lead) browse.push(lead);
         for (const ch of children) {
-          browse.push(classifyChildSession(ch, targetWorkstreamId, lead?.owned ?? false));
+          browse.push(classifyChildSession(ch, targetWorkstreamId, lead?.verified ?? false));
         }
       } else if (input.kind === 'orchestrator') {
         const wsPage = await this.gateway.listWorkstreams({ limit: 50 });
@@ -542,7 +542,7 @@ export class SwarmSearchService {
     for (const [sessionId, cand] of candidates) {
       const session =
         hydrated.get(sessionId) ??
-        unownedIdentity(sessionId, {
+        unverifiedIdentity(sessionId, {
           ...(cand.fallbackTitle?.trim() ? { title: cand.fallbackTitle.trim() } : {}),
           updatedAt: cand.fallbackUpdatedAt,
         });

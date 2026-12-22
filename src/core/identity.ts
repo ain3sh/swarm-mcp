@@ -21,7 +21,7 @@ function findMissionTag(tags: RawSessionTag[] | undefined): Record<string, strin
  * - `task`: non-workstream child session with parent_session_id set (a Task subagent)
  * - `session`: standalone top-level session (or Personal Partner)
  *
- * Every `RawSession` comes from an owner-scoped v0 read, so the result is always `owned`.
+ * Factory returned the session's own metadata, so its role is known: the result is always `verified`.
  */
 export function classifySession(raw: RawSession): SessionIdentity {
   const tags = raw.tags ?? raw.sessionSettings?.tags;
@@ -55,7 +55,7 @@ export function classifySession(raw: RawSession): SessionIdentity {
   return {
     sessionId: raw.sessionId,
     kind,
-    owned: true,
+    verified: true,
     title: raw.title?.trim() || 'Untitled session',
     status: raw.status,
     ...(workstreamId ? { workstreamId } : {}),
@@ -72,11 +72,11 @@ export function classifySession(raw: RawSession): SessionIdentity {
   };
 }
 
-/** Children share their workstream's owner, so `owned` is the parent workstream's. */
+/** A child's role comes from its own tags, but whether those were readable is its workstream's `verified`. */
 export function classifyChildSession(
   raw: RawChildSession,
   parentWorkstreamId: string,
-  owned: boolean
+  verified: boolean
 ): SessionIdentity {
   const missionMeta = findMissionTag(raw.tags);
   const missionKind = missionMeta?.kind;
@@ -94,7 +94,7 @@ export function classifyChildSession(
   return {
     sessionId: raw.sessionId,
     kind,
-    owned,
+    verified,
     title: raw.title?.trim() || 'Untitled agent',
     status: raw.status,
     ...(workstreamId ? { workstreamId } : {}),
@@ -114,7 +114,7 @@ export function classifyChildSession(
  * Identity for a session the caller does not own: only what a listing revealed about it
  * (`known`) is filled in, and every post or read is left for Factory to admit or refuse.
  */
-export function unownedIdentity(
+export function unverifiedIdentity(
   sessionId: string,
   known?: Partial<
     Pick<SessionIdentity, 'kind' | 'title' | 'status' | 'workstreamId' | 'createdAt' | 'updatedAt'>
@@ -131,7 +131,7 @@ export function unownedIdentity(
     updatedAt: 0,
     ...known,
     sessionId,
-    owned: false,
+    verified: false,
   };
 }
 
@@ -153,7 +153,7 @@ export class IdentityResolver {
     this.ttlMs = options?.ttlMs ?? DEFAULT_CACHE_TTL_MS;
   }
 
-  /** `null` only when the session does not exist; a session the caller cannot read resolves unowned. */
+  /** `null` only when the session does not exist; a session whose metadata Factory withholds (403) resolves unverified. */
   async resolve(sessionId: string, opts?: { fresh?: boolean }): Promise<SessionIdentity | null> {
     const now = Date.now();
     if (!opts?.fresh) {
@@ -164,13 +164,13 @@ export class IdentityResolver {
     }
     const raw = await this.gateway.getSession(sessionId);
     const identity =
-      raw === null ? null : raw === 'forbidden' ? unownedIdentity(sessionId) : classifySession(raw);
+      raw === null ? null : raw === 'forbidden' ? unverifiedIdentity(sessionId) : classifySession(raw);
     this.sessionCache.set(sessionId, { value: identity, expiresAt: now + this.ttlMs });
     return identity;
   }
 
   /**
-   * Resolves a session already known to lead a workstream, so an unowned one keeps its
+   * Resolves a session already known to lead a workstream, so an unverified one keeps its
    * `orchestrator` role and whatever a listing revealed (`known`).
    */
   async resolveWorkstream(
@@ -178,8 +178,8 @@ export class IdentityResolver {
     known?: Partial<Pick<SessionIdentity, 'title' | 'status' | 'createdAt' | 'updatedAt'>>
   ): Promise<SessionIdentity | null> {
     const identity = await this.resolve(workstreamId);
-    if (!identity || identity.owned) return identity;
-    return unownedIdentity(workstreamId, { ...known, kind: 'orchestrator', workstreamId });
+    if (!identity || identity.verified) return identity;
+    return unverifiedIdentity(workstreamId, { ...known, kind: 'orchestrator', workstreamId });
   }
 
   async resolveRequired(sessionId: string, label: string): Promise<SessionIdentity> {
@@ -193,9 +193,9 @@ export class IdentityResolver {
   /** The caller's role gates every policy decision, so a caller whose role is unreadable is refused. */
   async resolveCaller(sessionId: string): Promise<SessionIdentity> {
     const caller = await this.resolveRequired(sessionId, 'Caller');
-    if (!caller.owned) {
+    if (!caller.verified) {
       throw new Error(
-        `Caller session "${sessionId}" is not owned by the FACTORY_API_KEY user, so its swarm role cannot be checked.`
+        `Caller session "${sessionId}" is not readable with this FACTORY_API_KEY, so its swarm role cannot be checked.`
       );
     }
     return caller;

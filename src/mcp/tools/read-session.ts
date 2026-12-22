@@ -73,7 +73,7 @@ export function registerReadSessionTool(
         session: z.object({
           sessionId: z.string(),
           kind: sessionKindSchema,
-          owned: z
+          verified: z
             .boolean()
             .describe('False for a session you can read only through shared membership: its metadata is unavailable.'),
           title: z.string(),

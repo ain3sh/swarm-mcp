@@ -294,7 +294,7 @@ export class SwarmDiscoveryService {
       }
       for (const child of children) {
         if (child.sessionId === caller.sessionId) continue;
-        const id = classifyChildSession(child, targetWsId, lead?.owned ?? false);
+        const id = classifyChildSession(child, targetWsId, lead?.verified ?? false);
         if (id.kind !== 'agent') continue;
         if (!includeArchived && id.archived) continue;
         const rel: PeerRelationship =
@@ -328,7 +328,7 @@ export class SwarmDiscoveryService {
         }
         for (const child of siblings) {
           if (child.sessionId === caller.sessionId) continue;
-          const id = classifyChildSession(child, callerWsId, caller.owned);
+          const id = classifyChildSession(child, callerWsId, caller.verified);
           if (id.kind !== 'agent') continue;
           if (!includeArchived && id.archived) continue;
           addPeer(
@@ -340,7 +340,7 @@ export class SwarmDiscoveryService {
       } else if (caller.kind === 'orchestrator' && callerWsId) {
         const ownChildren = await this.listChildren(callerWsId, includeArchived);
         for (const child of ownChildren) {
-          const id = classifyChildSession(child, callerWsId, caller.owned);
+          const id = classifyChildSession(child, callerWsId, caller.verified);
           if (id.kind !== 'agent') continue;
           if (!includeArchived && id.archived) continue;
           addPeer(

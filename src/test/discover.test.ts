@@ -107,7 +107,7 @@ describe('SwarmDiscoveryService (unrestricted discovery + accurate canMessage)',
       [IDS.sharedWsAgent, 'agent', false],
     ]);
 
-    // An owned workstream that only the home page lists is still owned.
+    // A workstream of the caller's that only the home page lists is still verified.
     gw.listWorkstreams = async () => ({ sessions: [], hasMore: false });
     const paged = await new SwarmDiscoveryService(gw, new IdentityResolver(gw), BASE_POLICY).discover({
       callerId: IDS.plainIdle,

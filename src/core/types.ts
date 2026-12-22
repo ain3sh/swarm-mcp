@@ -12,17 +12,17 @@ export interface SessionArtifact {
 export interface SessionIdentity {
   sessionId: string;
   /**
-   * The swarm role. A session the caller does not own has no readable role unless a listing
-   * revealed one, so it is addressed as a plain `session` and Factory decides on each post.
+   * The swarm role. A session whose metadata Factory withholds has no readable role unless a
+   * listing revealed one, so it is addressed as a plain `session` and Factory decides on each post.
    */
   kind: SessionKind;
   /**
-   * True only when an owner-scoped Factory read (`getSession`, `listSessions`,
-   * `listWorkstreams`, or a child listing under an owned workstream) returned the session.
-   * Otherwise the caller may still reach it through shared membership, which only the
-   * backend can confirm.
+   * True when a Factory read (`getSession`, `listSessions`, `listWorkstreams`, or a child
+   * listing under a verified workstream) returned the session's metadata, so `kind` is its real
+   * role. False when `getSession` answered 403: the caller may still reach it through shared
+   * membership, which only Factory's answer to a post can confirm.
    */
-  owned: boolean;
+  verified: boolean;
   title: string;
   status: SessionStatus;
   /** Workstream orchestrator session ID (self for orchestrator, lead for SpawnAgent). */
