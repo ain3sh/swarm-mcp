@@ -15,7 +15,7 @@ describe('Delivery envelope and sender attribution', () => {
       body: 'Need the login route path.',
     });
     expect(dm).toBe(
-      `[swarm from=${IDS.agentA1} — reply via swarm send_message(to="${IDS.agentA1}") only if needed; plain text here does not reach sender]\nNeed the login route path.`
+      `[swarm · reply via swarm send_message(to="${IDS.agentA1}") only if needed; plain text stays local]\n\nNeed the login route path.`
     );
     expect(dm).not.toContain('msg=');
 
@@ -29,7 +29,7 @@ describe('Delivery envelope and sender attribution', () => {
         body: 'API contract frozen.',
       })
     ).toBe(
-      `[swarm channel=${ch} thread=t-1 from=${IDS.agentA1} msg=m-2 — reply via swarm send_message(to="${ch}", thread_id="t-1") only if needed]\nAPI contract frozen.`
+      `[swarm from=${IDS.agentA1} msg=m-2 · reply via swarm send_message(to="${ch}", thread_id="t-1") only if needed; plain text stays local]\n\nAPI contract frozen.`
     );
   });
 
@@ -82,8 +82,8 @@ describe('SwarmMessagingService', () => {
     expect(sent.deliveries[0]?.status).toBe('delivered');
     expect(gw.postedMessages).toHaveLength(1);
     expect(gw.postedMessages[0]?.sessionId).toBe(IDS.agentA2);
-    expect(gw.postedMessages[0]?.text).toContain(`[swarm from=${IDS.agentA1} — reply via swarm send_message(to="${IDS.agentA1}")`);
-    expect(gw.postedMessages[0]?.text).toContain('\nExported /api/oauth/callback.');
+    expect(gw.postedMessages[0]?.text).toContain(`[swarm · reply via swarm send_message(to="${IDS.agentA1}")`);
+    expect(gw.postedMessages[0]?.text).toContain('\n\nExported /api/oauth/callback.');
   });
 
   it('throws on failed 1:1 DM delivery instead of silently succeeding', async () => {

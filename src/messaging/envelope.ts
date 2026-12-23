@@ -23,16 +23,14 @@ export function formatSwarmEnvelope(input: {
   body: string;
 }): string {
   if (input.channelId) {
-    const parts = [`channel=${input.channelId}`];
-    if (input.threadId) parts.push(`thread=${input.threadId}`);
-    parts.push(`from=${input.senderId}`);
+    const parts = [`from=${input.senderId}`];
     if (input.messageId) parts.push(`msg=${input.messageId}`);
     const replyTarget = input.threadId
       ? `send_message(to="${input.channelId}", thread_id="${input.threadId}")`
       : `send_message(to="${input.channelId}")`;
-    return `[swarm ${parts.join(' ')} — reply via swarm ${replyTarget} only if needed]\n${input.body}`;
+    return `[swarm ${parts.join(' ')} · reply via swarm ${replyTarget} only if needed; plain text stays local]\n\n${input.body}`;
   }
-  return `[swarm from=${input.senderId} — reply via swarm send_message(to="${input.senderId}") only if needed; plain text here does not reach sender]\n${input.body}`;
+  return `[swarm · reply via swarm send_message(to="${input.senderId}") only if needed; plain text stays local]\n\n${input.body}`;
 }
 
 function sanitizeTitle(title: string): string {
