@@ -19,6 +19,7 @@ import {
   listWorkstreams,
   postMessage,
   searchSessions,
+  type PostMessageRequestBody,
 } from '@factory/droid-sdk/api';
 import { z } from 'zod';
 
@@ -115,14 +116,9 @@ export interface RawSearchSessionResult {
   hits: RawSearchHit[];
 }
 
-export interface PostMessageParams {
+export interface PostMessageParams extends PostMessageRequestBody {
   sessionId: string;
-  text: string;
-  sender?:
-    | { kind: 'orchestrator'; sessionId: string }
-    | { kind: 'agent'; title: string; sessionId: string };
   idempotencyKey?: string;
-  computerId?: string;
 }
 
 export interface PostMessageOutput {
@@ -525,18 +521,12 @@ export class SdkFactoryGateway implements FactoryGateway {
     return 'message' in data && data.message ? data.message : (data as RawMessage);
   }
 
-  async postMessage(params: PostMessageParams): Promise<PostMessageOutput> {
+  async postMessage({ sessionId, idempotencyKey, ...body }: PostMessageParams): Promise<PostMessageOutput> {
     const res = await v0('postMessage', postMessage({
       client: this.client,
-      path: { sessionId: params.sessionId },
-      headers: {
-        ...(params.idempotencyKey ? { 'Idempotency-Key': params.idempotencyKey } : {}),
-      },
-      body: {
-        text: params.text,
-        ...(params.computerId ? { computerId: params.computerId } : {}),
-        ...(params.sender ? { sender: params.sender } : {}),
-      },
+      path: { sessionId },
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {},
+      body,
     }));
     const data = res as unknown as {
       messageId: string;

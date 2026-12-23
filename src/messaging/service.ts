@@ -26,6 +26,7 @@ export interface SendMessageInput {
   /** Target session UUID (1:1 DM) or board channel ID (`ws:<id>` / `ch:<slug>`). */
   to: string;
   body: string;
+  attachments?: string[];
   threadId?: string;
   expectReply?: boolean;
   topic?: string;
@@ -117,6 +118,7 @@ export class SwarmMessagingService {
         sender: caller,
         recipient: peer,
         body: input.body,
+        ...(input.attachments && { attachments: input.attachments }),
       });
       if (receipt.status === 'failed') {
         throw new Error(
@@ -154,6 +156,10 @@ export class SwarmMessagingService {
     );
     if (!decision.allowed) {
       throw new Error(`Policy denied: ${decision.reason}`);
+    }
+
+    if (input.attachments) {
+      throw new Error('Board channels do not support attachments. Send a direct message instead.');
     }
 
     const expectReply = input.expectReply ?? true;
