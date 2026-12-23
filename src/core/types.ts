@@ -1,5 +1,7 @@
 export type SessionKind = 'task' | 'agent' | 'orchestrator' | 'session';
 export type SessionStatus = 'idle' | 'pending' | 'running';
+export const WORKSTREAM_ACCESS = ['owner', 'member'] as const;
+export type WorkstreamAccess = (typeof WORKSTREAM_ACCESS)[number];
 
 export interface SessionArtifact {
   id: string;
@@ -16,6 +18,8 @@ export interface SessionIdentity {
   status: SessionStatus;
   /** Workstream orchestrator session ID (self for orchestrator, lead for SpawnAgent). */
   workstreamId?: string;
+  /** Account access to this orchestrator, independent of the caller's session role. */
+  access?: WorkstreamAccess;
   /** Factory Shared File Space ID attached to a workstream, if present. */
   spaceId?: string;
   /** Immediate parent session ID for a Task subagent. */

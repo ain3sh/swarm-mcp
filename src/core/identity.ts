@@ -54,6 +54,7 @@ export function classifySession(raw: RawSession): SessionIdentity {
     sessionId: raw.sessionId,
     kind,
     title: raw.title?.trim() || 'Untitled session',
+    ...(kind === 'orchestrator' ? { access: 'owner' as const } : {}),
     status: raw.status,
     ...(workstreamId ? { workstreamId } : {}),
     ...(spaceId ? { spaceId } : {}),

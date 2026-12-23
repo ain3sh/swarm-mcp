@@ -12,6 +12,7 @@ import {
   type SessionKind,
   type SessionStatus,
   type SwarmPolicyConfig,
+  type WorkstreamAccess,
 } from '../core/types.js';
 
 export type DiscoverScope = 'auto' | 'workstream' | 'workstreams' | 'all';
@@ -44,6 +45,7 @@ export interface DiscoveredPeer {
   status: SessionStatus;
   workstreamId?: string;
   relationship: PeerRelationship;
+  access?: WorkstreamAccess;
   canMessage: boolean;
   archived: boolean;
   preview?: string;
@@ -110,7 +112,7 @@ function toPeer(
   caller: SessionIdentity,
   relationship: PeerRelationship,
   policyConfig: SwarmPolicyConfig,
-  extra?: { preview?: string; attention?: string; needsActionCount?: number }
+  extra?: Pick<RawHomeWorkstream, 'preview' | 'attention' | 'needsActionCount'>
 ): InternalPeer {
   const decision = authorize(caller, 'post', { kind: 'dm', peer: identity }, policyConfig);
   const { artifacts, artifactCount } = compactArtifacts(identity.artifacts, 8);
@@ -122,10 +124,11 @@ function toPeer(
       status: identity.status,
       ...(identity.workstreamId ? { workstreamId: identity.workstreamId } : {}),
       relationship,
+      ...(identity.access ? { access: identity.access } : {}),
       canMessage: decision.allowed,
       archived: identity.archived,
       ...(extra?.preview ? { preview: extra.preview } : {}),
-      ...(extra?.attention ? { attention: extra.attention } : {}),
+      ...(extra?.attention?.kind ? { attention: extra.attention.kind } : {}),
       ...(extra?.needsActionCount !== undefined ? { needsActionCount: extra.needsActionCount } : {}),
       artifacts,
       artifactCount,
@@ -170,37 +173,28 @@ export class SwarmDiscoveryService {
       })),
     ]);
 
+    const excluded = (id: string) => id === caller.sessionId || id === excludeWorkstreamId;
     const homeById = new Map<string, RawHomeWorkstream>();
-    for (const hw of homeRes.workstreams) {
-      homeById.set(hw.sessionId, hw);
+    for (const row of homeRes.workstreams) {
+      if (!excluded(row.sessionId)) homeById.set(row.sessionId, row);
     }
-
-    const seen = new Set<string>();
     const peers: InternalPeer[] = [];
 
     for (const raw of wsRes.sessions) {
+      if (excluded(raw.sessionId)) continue;
       const id = classifySession(raw);
-      if (id.sessionId === caller.sessionId) continue;
-      if (excludeWorkstreamId && id.sessionId === excludeWorkstreamId) continue;
-      if (!includeArchived && id.archived) continue;
-      seen.add(id.sessionId);
       const hw = homeById.get(id.sessionId);
-      peers.push(
-        toPeer(id, caller, 'workstream_orchestrator', this.policyConfig, {
-          ...(hw?.preview ? { preview: hw.preview } : {}),
-          ...(hw?.attention?.kind ? { attention: hw.attention.kind } : {}),
-          ...(hw?.needsActionCount !== undefined ? { needsActionCount: hw.needsActionCount } : {}),
-        })
-      );
+      // Consume even hidden rows: Home lacks archive state and must not revive them.
+      homeById.delete(id.sessionId);
+      if (!includeArchived && id.archived) continue;
+      peers.push(toPeer(id, caller, 'workstream_orchestrator', this.policyConfig, hw));
     }
 
-    for (const hw of homeRes.workstreams) {
-      if (seen.has(hw.sessionId)) continue;
-      if (hw.sessionId === caller.sessionId) continue;
-      if (excludeWorkstreamId && hw.sessionId === excludeWorkstreamId) continue;
+    for (const hw of homeById.values()) {
       const synthetic: SessionIdentity = {
         sessionId: hw.sessionId,
         kind: 'orchestrator',
+        access: hw.access,
         title: hw.title?.trim() || 'Untitled workstream',
         status: hw.status,
         workstreamId: hw.sessionId,
@@ -210,13 +204,7 @@ export class SwarmDiscoveryService {
         createdAt: hw.createdAt,
         updatedAt: hw.updatedAt,
       };
-      peers.push(
-        toPeer(synthetic, caller, 'workstream_orchestrator', this.policyConfig, {
-          ...(hw.preview ? { preview: hw.preview } : {}),
-          ...(hw.attention?.kind ? { attention: hw.attention.kind } : {}),
-          ...(hw.needsActionCount !== undefined ? { needsActionCount: hw.needsActionCount } : {}),
-        })
-      );
+      peers.push(toPeer(synthetic, caller, 'workstream_orchestrator', this.policyConfig, hw));
     }
 
     return peers;
@@ -294,11 +282,7 @@ export class SwarmDiscoveryService {
             : caller.kind === 'agent' && callerWsId === targetWsId
               ? 'sibling_agent'
               : 'foreign_agent';
-        addPeer(
-          toPeer(id, caller, rel, this.policyConfig, {
-            ...(child.attention?.kind ? { attention: child.attention.kind } : {}),
-          })
-        );
+        addPeer(toPeer(id, caller, rel, this.policyConfig, child));
       }
     } else {
     // 1. Own lineage / workstream peers when relevant to scope.
@@ -322,11 +306,7 @@ export class SwarmDiscoveryService {
           const id = classifyChildSession(child, callerWsId);
           if (id.kind !== 'agent') continue;
           if (!includeArchived && id.archived) continue;
-          addPeer(
-            toPeer(id, caller, 'sibling_agent', this.policyConfig, {
-              ...(child.attention?.kind ? { attention: child.attention.kind } : {}),
-            })
-          );
+          addPeer(toPeer(id, caller, 'sibling_agent', this.policyConfig, child));
         }
       } else if (caller.kind === 'orchestrator' && callerWsId) {
         const ownChildren = await this.listChildren(callerWsId, includeArchived);
@@ -334,11 +314,7 @@ export class SwarmDiscoveryService {
           const id = classifyChildSession(child, callerWsId);
           if (id.kind !== 'agent') continue;
           if (!includeArchived && id.archived) continue;
-          addPeer(
-            toPeer(id, caller, 'own_agent', this.policyConfig, {
-              ...(child.attention?.kind ? { attention: child.attention.kind } : {}),
-            })
-          );
+          addPeer(toPeer(id, caller, 'own_agent', this.policyConfig, child));
         }
       }
     }
@@ -398,8 +374,8 @@ export class SwarmDiscoveryService {
             ? `SpawnAgent messaging is scoped to your workstream (orchestrator, non-archived siblings, or ${boardChannel}).`
             : 'SpawnAgent messaging is scoped to your workstream (orchestrator and non-archived sibling SpawnAgents).'
           : caller.kind === 'orchestrator'
-            ? 'You can message your own SpawnAgents, any workstream orchestrator, and any standalone session.'
-            : 'You can message any workstream orchestrator and any standalone session (not SpawnAgent children directly).';
+            ? 'Message your own SpawnAgents, owned workstreams, or standalone sessions marked canMessage: true.'
+            : 'Message owned workstreams or standalone sessions marked canMessage: true.';
 
     return {
       caller: {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { IdentityResolver } from '../core/identity.js';
 import type { SwarmPolicyConfig } from '../core/types.js';
@@ -8,7 +8,32 @@ import { buildStandardFixture, IDS } from './fixture.js';
 const BASE_POLICY: SwarmPolicyConfig = { enableBoards: false };
 
 describe('SwarmDiscoveryService (unrestricted discovery + accurate canMessage)', () => {
-  it('Plain regular session discovers all workstream orchestrators and running sessions with canMessage=true', async () => {
+  it('distinguishes shared and owned Home rows even when the owned page is incomplete', async () => {
+    const gw = buildStandardFixture();
+    const home = gw.homeWorkstreams.get(IDS.wsB)!;
+    gw.sessions.delete(IDS.wsB);
+    gw.homeWorkstreams.set(IDS.wsB, { ...home, access: 'member' });
+    vi.spyOn(gw, 'listWorkstreams').mockResolvedValue({ sessions: [], hasMore: true });
+    const svc = new SwarmDiscoveryService(gw, new IdentityResolver(gw), BASE_POLICY);
+
+    const result = await svc.discover({ callerId: IDS.plainIdle, scope: 'workstreams' });
+    expect(result.peers).toMatchObject([
+      { sessionId: IDS.wsA, access: 'owner', canMessage: true },
+      { sessionId: IDS.wsB, access: 'member', canMessage: false, preview: home.preview },
+    ]);
+    const filtered = await svc.discover({ callerId: IDS.plainIdle, query: 'stripe' });
+    expect(filtered.peers).toMatchObject([{ sessionId: IDS.wsB, canMessage: false }]);
+  });
+
+  it('does not resurrect an archived workstream from its Home preview', async () => {
+    const gw = buildStandardFixture();
+    gw.sessions.get(IDS.wsB)!.archived = true;
+    const svc = new SwarmDiscoveryService(gw, new IdentityResolver(gw), BASE_POLICY);
+    const out = await svc.discover({ callerId: IDS.wsA, scope: 'workstreams' });
+    expect(out.peers).toEqual([]);
+  });
+
+  it('Plain regular session discovers owned workstream orchestrators and running sessions with canMessage=true', async () => {
     const gw = buildStandardFixture();
     const svc = new SwarmDiscoveryService(gw, new IdentityResolver(gw), BASE_POLICY);
     const out = await svc.discover({ callerId: IDS.plainIdle });
@@ -27,7 +52,7 @@ describe('SwarmDiscoveryService (unrestricted discovery + accurate canMessage)',
       workstreamId: `https://app.factory.ai/sessions/${IDS.wsA}`,
     });
     const treeById = new Map(tree.peers.map((p) => [p.sessionId, p]));
-    expect(treeById.get(IDS.wsA)?.canMessage).toBe(true);
+    expect(treeById.get(IDS.wsA)).toMatchObject({ access: 'owner', canMessage: true });
     expect(treeById.get(IDS.agentA1)?.canMessage).toBe(false);
     expect(treeById.get(IDS.agentA1)?.relationship).toBe('foreign_agent');
     expect(treeById.get(IDS.agentA2)?.canMessage).toBe(false);
@@ -75,7 +100,7 @@ describe('SwarmDiscoveryService (unrestricted discovery + accurate canMessage)',
     const out = await svc.discover({ callerId: IDS.wsA });
     const byId = new Map(out.peers.map((p) => [p.sessionId, p]));
     expect(byId.get(IDS.agentA1)?.relationship).toBe('own_agent');
-    expect(byId.get(IDS.wsB)?.relationship).toBe('workstream_orchestrator');
+    expect(byId.get(IDS.wsB)).toMatchObject({ relationship: 'workstream_orchestrator', access: 'owner' });
     expect(byId.get(IDS.wsB)?.preview).toBe('Migrating Stripe webhooks');
     expect(byId.get(IDS.wsB)?.artifactCount).toBe(25);
     expect(byId.get(IDS.wsB)?.artifacts).toHaveLength(8);

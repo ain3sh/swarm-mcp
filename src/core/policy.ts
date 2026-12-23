@@ -17,11 +17,11 @@ const ALLOW: PolicyDecision = { allowed: true };
  *   - Task subagent: NO messaging (neither sender nor recipient).
  *   - SpawnAgent (`agent`): constrained to intra-workstream (own orchestrator,
  *     non-archived sibling SpawnAgents in same workstream, and own `ws:<id>` board).
- *   - Orchestrator: own non-archived SpawnAgents, any other workstream orchestrator,
+ *   - Orchestrator: own non-archived SpawnAgents, other owned workstream orchestrators,
  *     and any non-archived plain session (never another workstream's SpawnAgent children
  *     or Task subagents); plus own `ws:<id>` and `ch:*` boards when enabled.
  *   - Plain regular session (`session`): same cross-session reach as an orchestrator —
- *     can message any workstream orchestrator and any non-archived plain session, but
+ *     can message owned workstream orchestrators and any non-archived plain session, but
  *     never a workstream's SpawnAgent children or Task subagents; plus `ch:*` boards.
  */
 export function authorize(
@@ -45,6 +45,10 @@ export function authorize(
       return deny(`Recipient "${peer.title}" (${peer.sessionId}) is archived.`);
     }
 
+    if (peer.access === 'member') {
+      return deny('Shared workstreams are visible in Home but cannot receive direct messages.');
+    }
+
     if (peer.kind === 'task') {
       return deny('Cannot message Task subagents.');
     }
@@ -65,7 +69,6 @@ export function authorize(
       );
     }
 
-    // Orchestrator -> own agents, any other workstream orchestrator, or any plain session.
     if (caller.kind === 'orchestrator') {
       const ownWorkstreamId = caller.workstreamId ?? caller.sessionId;
       if (peer.kind === 'agent' && peer.workstreamId === ownWorkstreamId) {
@@ -79,7 +82,6 @@ export function authorize(
       );
     }
 
-    // Plain regular session -> any workstream orchestrator or any other plain session (never SpawnAgent children).
     if (peer.kind === 'orchestrator' || peer.kind === 'session') {
       return ALLOW;
     }
