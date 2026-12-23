@@ -15,6 +15,7 @@ import {
   getSession,
   listChildSessions,
   listHomeWorkstreams,
+  type ListHomeWorkstreamsResponse,
   listSessions,
   listWorkstreams,
   postMessage,
@@ -22,7 +23,7 @@ import {
 } from '@factory/droid-sdk/api';
 import { z } from 'zod';
 
-import type { SessionArtifact, SessionStatus } from './types.js';
+import type { SessionArtifact, SessionStatus, WorkstreamAccess } from './types.js';
 
 export interface RawSessionTag {
   name: string;
@@ -69,6 +70,7 @@ export interface RawChildSession {
 
 export interface RawHomeWorkstream {
   sessionId: string;
+  access: WorkstreamAccess;
   title?: string;
   status: SessionStatus;
   attention?: { kind?: string } | null;
@@ -396,48 +398,24 @@ export class SdkFactoryGateway implements FactoryGateway {
     limit?: number;
     cursor?: string;
   }): Promise<{ workstreams: RawHomeWorkstream[]; nextCursor?: string; hasMore: boolean }> {
-    const res = await v0('listHomeWorkstreams', listHomeWorkstreams({
+    const data = await v0<ListHomeWorkstreamsResponse>('listHomeWorkstreams', listHomeWorkstreams({
       client: this.client,
       query: {
         ...(params?.limit !== undefined ? { limit: params.limit } : {}),
         ...(params?.cursor !== undefined ? { cursor: params.cursor } : {}),
       },
     }));
-    const data = res as unknown as {
-      workstreams?: Array<Record<string, unknown>>;
-      pagination?: { hasMore?: boolean; nextCursor?: string | null };
-    };
-    const workstreams: RawHomeWorkstream[] = (data.workstreams ?? []).map((item) => {
-      const rawStatus = item.status;
-      const status: SessionStatus =
-        rawStatus === 'running' || rawStatus === 'pending' || rawStatus === 'idle'
-          ? rawStatus
-          : 'idle';
-      const rawPreview = item.preview;
-      const preview =
-        typeof rawPreview === 'string'
-          ? rawPreview
-          : typeof rawPreview === 'object' &&
-              rawPreview !== null &&
-              'text' in rawPreview &&
-              typeof (rawPreview as { text: unknown }).text === 'string'
-            ? (rawPreview as { text: string }).text
-            : null;
-      return {
-        sessionId: String(item.sessionId),
-        ...(typeof item.title === 'string' ? { title: item.title } : {}),
-        status,
-        ...(item.attention !== undefined
-          ? { attention: item.attention as { kind?: string } | null }
-          : {}),
-        ...(typeof item.needsActionCount === 'number'
-          ? { needsActionCount: item.needsActionCount }
-          : {}),
-        preview,
-        createdAt: typeof item.createdAt === 'number' ? item.createdAt : 0,
-        updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
-      };
-    });
+    const workstreams = data.workstreams.map((item): RawHomeWorkstream => ({
+      sessionId: item.sessionId,
+      access: item.access === 'owner' ? 'owner' : 'member',
+      title: item.title,
+      status: item.status === 'running' ? 'running' : item.status === 'pending' ? 'pending' : 'idle',
+      ...(item.attention !== undefined ? { attention: item.attention } : {}),
+      ...(item.needsActionCount !== null ? { needsActionCount: item.needsActionCount } : {}),
+      preview: typeof item.preview === 'string' ? item.preview : item.preview?.text ?? null,
+      createdAt: item.createdAt,
+      updatedAt: item.updatedAt,
+    }));
     return {
       workstreams,
       ...(data.pagination?.nextCursor ? { nextCursor: data.pagination.nextCursor } : {}),
