@@ -38,6 +38,18 @@ function callWithCaller(
 }
 
 describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta.assemblySessionId)', () => {
+  it.each([false, true])('publishes the same pull-first rule at initialization and on send_message (boards=%s)', async (boards) => {
+    const { client, close } = await connectTestClient(boards);
+    try {
+      const { tools } = await client.listTools();
+      const rule = client.getInstructions()?.split('\n').find(line => line.includes('GitHub'));
+      expect(rule).toMatch(/discover.*read_session.*send_message/);
+      expect(tools.find(tool => tool.name === 'send_message')?.description).toContain(rule?.slice(2));
+    } finally {
+      await close();
+    }
+  });
+
   it('registers 4 core tools when SWARM_BOARDS=0 with tight DM schema, readOnlyHint annotations, and outputSchema', async () => {
     const { client, close } = await connectTestClient(false);
     try {

@@ -11,18 +11,30 @@ import {
   structuredResult,
 } from '../schemas.js';
 
+export const sendMessageGuidance =
+  'Check `discover`, `read_session`, or GitHub first. Use `send_message` to contact a peer only when they need to change what they do or answer a question those sources cannot. Skip status checks and push or merge FYIs. A DM costs the peer a turn: it queues if they are running and wakes them if idle.';
+
 export function registerSendMessageTool(
   server: McpServer,
   messaging: SwarmMessagingService,
   enableBoards: boolean
 ): void {
+  const target = enableBoards
+    ? 'Send to a session UUID/URL or post to a board (`ws:<workstreamId>` or `ch:<slug>`). Board posts notify only `wake` subscribers.'
+    : 'Send to a session UUID or Factory session URL.';
+  const description = [
+    sendMessageGuidance,
+    target,
+    'Replies arrive later as `[swarm ...]` turns, never inline.',
+    'SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents). Task subagents cannot send messages.',
+  ].join(' ');
+
   if (enableBoards) {
     server.registerTool(
       'send_message',
       {
         title: 'Send Swarm Message',
-        description:
-          'Send an async one-way direct message to a session UUID/URL or post to a board channel (`ws:<workstreamId>` or `ch:<slug>`). Queues if the recipient is running, wakes if idle; replies arrive later as `[swarm ...]` turns, never inline. SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents). Task subagents cannot send messages.',
+        description,
         inputSchema: z
           .object({
             to: z
@@ -88,8 +100,7 @@ export function registerSendMessageTool(
     'send_message',
     {
       title: 'Send Swarm Message',
-      description:
-        'Send an async one-way direct message to a session UUID or Factory session URL. Queues if the recipient is running, wakes if idle; replies arrive later as `[swarm ...]` turns, never inline. SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents). Task subagents cannot send messages.',
+      description,
       inputSchema: z
         .object({
           to: z
