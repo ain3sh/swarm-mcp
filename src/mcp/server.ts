@@ -13,7 +13,7 @@ import { registerBoardTools } from './tools/boards.js';
 import { registerDiscoverTool } from './tools/discover.js';
 import { registerReadSessionTool } from './tools/read-session.js';
 import { registerSearchSessionsTool } from './tools/search-sessions.js';
-import { registerSendMessageTool } from './tools/send-message.js';
+import { registerSendMessageTool, sendMessageGuidance } from './tools/send-message.js';
 
 export interface SwarmServerDependencies {
   config: SwarmConfig;
@@ -36,7 +36,8 @@ function buildServerInstructions(enableBoards: boolean): string {
   const core = [
     'Factory Cloud swarm coordination and session-intelligence server.',
     '- Use `discover` to see live peer sessions/workstreams, previews, PR links, and `canMessage` flags right now.',
-    '- Use `send_message` for async one-way delivery (queued if recipient is running, wakes if idle; replies arrive later as `[swarm ...]` turns, never inline). To reply to a `[swarm ...]` message, call `send_message` — plain assistant text stays in your own transcript and never reaches the sender. Reply only when a response is actually needed.',
+    `- ${sendMessageGuidance}`,
+    '- Replies arrive later as `[swarm ...]` turns, never inline. If a reply is needed, use `send_message`: plain assistant text stays in your own transcript.',
     '- Use `search_sessions` for Factory Cloud multi-term / "phrase" / OR search and structured facets (`kind`, `status`, `workstream_id`, `has_pr`, `model`, `since`/`until`), including archived sessions by default and returning `canMessage` + `messageId` anchors (prefer over native regex `SearchSessions` when filtering by workstream, PR, kind, or status).',
     '- Use `read_session` for Factory Cloud transcripts with `around_message_id` jump, `cursor` paging, `role` filter, `include_tool_inputs`, and lineage/artifact metadata. All session ID inputs accept either a UUID or a Factory session URL.',
   ];
