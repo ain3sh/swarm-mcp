@@ -162,6 +162,7 @@ export class FakeFactoryGateway implements FactoryGateway {
     } else if (missionTag?.kind === 'orchestrator') {
       this.homeWorkstreams.set(session.sessionId, {
         sessionId: session.sessionId,
+        access: 'owner',
         ...(session.title ? { title: session.title } : {}),
         status: session.status,
         ...(homePreview?.preview ? { preview: homePreview.preview } : {}),

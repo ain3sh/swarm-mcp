@@ -76,8 +76,10 @@ npm start
 | --- | --- | --- | --- |
 | **`task`** *(Task subagent)* | Unrestricted | **None** *(cannot send or receive)* | None |
 | **`agent`** *(SpawnAgent child)* | Unrestricted | Own workstream orchestrator + non-archived sibling `SpawnAgent`s | Own `ws:<workstreamId>` |
-| **`orchestrator`** *(Workstream lead)* | Unrestricted | Own non-archived `SpawnAgent`s + any workstream orchestrator + any regular session *(never foreign `SpawnAgent`s or `task`s)* | Own `ws:<workstreamId>` + any `ch:<slug>` |
-| **`session`** *(Plain regular session)* | Unrestricted | Any workstream orchestrator + any regular session *(never `SpawnAgent` children or `task`s)* | Any `ch:<slug>` |
+| **`orchestrator`** *(Workstream lead)* | Unrestricted | Own non-archived `SpawnAgent`s + owned workstream orchestrators + regular sessions *(never foreign `SpawnAgent`s or `task`s)* | Own `ws:<workstreamId>` + any `ch:<slug>` |
+| **`session`** *(Plain regular session)* | Unrestricted | Owned workstream orchestrators + regular sessions *(never `SpawnAgent` children or `task`s)* | Any `ch:<slug>` |
+
+`discover` reports `access: "owner"` for workstreams you started and `access: "member"` for workstreams shared with you. Shared workstreams stay visible with `canMessage: false`. Check `canMessage` before sending: your session role and the recipient’s archive state still apply to owned workstreams.
 
 ---
 

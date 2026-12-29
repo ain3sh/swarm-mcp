@@ -11,9 +11,29 @@ function factoryAnswers(status: number, problem: { title: string; detail: string
   );
 }
 
-describe('SdkFactoryGateway refusals', () => {
+describe('SdkFactoryGateway', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it('recognizes only explicit Home owners, treating unfamiliar access as membership', async () => {
+    vi.stubGlobal('fetch', async () =>
+      Response.json({
+        workstreams: ['owner', 'member', 'future', undefined].map((access, i) => ({
+          sessionId: String(i),
+          access,
+          title: 'Project',
+          status: 'idle',
+          createdAt: 1,
+          updatedAt: 2,
+          needsActionCount: null,
+          preview: null,
+        })),
+        pagination: { hasMore: false, nextCursor: null },
+      })
+    );
+    const { workstreams } = await new SdkFactoryGateway({ apiKey: 'fk-test' }).listHomeWorkstreams();
+    expect(workstreams.map((row) => row.access)).toEqual(['owner', 'member', 'member', 'member']);
   });
 
   it('throws a v0 refusal as a FactoryApiError carrying its status and code', async () => {
