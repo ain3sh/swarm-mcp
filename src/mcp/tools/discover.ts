@@ -36,7 +36,7 @@ export function registerDiscoverTool(
     {
       title: 'Discover Live Peers & Workstreams',
       description:
-        'List live workstreams, sibling agents, and active sessions with status, previews, PR links, and `canMessage` flags. Use `discover` to see who is reachable now (use `search_sessions` for transcript/historical search). Pass a result `sessionId` to `send_message` or `read_session`.',
+        'List live workstreams, sibling agents, and active sessions with status, previews, and PR links. Workstream access is `owner` or `member` (shared). Only pass a `sessionId` to `send_message` when `canMessage` is true. Use `search_sessions` for transcript search.',
       inputSchema: z
         .object({
           scope: z

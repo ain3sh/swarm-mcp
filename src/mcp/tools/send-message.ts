@@ -14,6 +14,15 @@ import {
 export const sendMessageGuidance =
   'Check `discover`, `read_session`, or GitHub first. Use `send_message` to contact a peer only when they need to change what they do or answer a question those sources cannot. Skip status checks and push or merge FYIs. A DM costs the peer a turn: it queues if they are running and wakes them if idle.';
 
+const messageFields = {
+  body: z.string().min(1).max(32_000).describe('Message body.'),
+  attachments: z
+    .array(z.string())
+    .min(1)
+    .optional()
+    .describe('Direct messages only: absolute local paths to images, PDFs or UTF-8 text files. Never pass base64 data.'),
+};
+
 export function registerSendMessageTool(
   server: McpServer,
   messaging: SwarmMessagingService,
@@ -26,7 +35,7 @@ export function registerSendMessageTool(
     sendMessageGuidance,
     target,
     'Replies arrive later as `[swarm ...]` turns, never inline.',
-    'SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents). Task subagents cannot send messages.',
+    'SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message owned workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents). Task subagents cannot send messages.',
   ].join(' ');
 
   if (enableBoards) {
@@ -42,7 +51,7 @@ export function registerSendMessageTool(
               .trim()
               .min(1)
               .describe('Target session UUID/URL, `ws:<workstreamId>`, or `ch:<slug>`.'),
-            body: z.string().min(1).max(32_000).describe('Message body.'),
+            ...messageFields,
             thread_id: z
               .string()
               .trim()
@@ -83,6 +92,7 @@ export function registerSendMessageTool(
             callerId,
             to: args.to,
             body: args.body,
+            ...(args.attachments && { attachments: args.attachments }),
             ...(args.thread_id !== undefined ? { threadId: args.thread_id } : {}),
             ...(args.expect_reply !== undefined ? { expectReply: args.expect_reply } : {}),
             ...(args.topic !== undefined ? { topic: args.topic } : {}),
@@ -108,7 +118,7 @@ export function registerSendMessageTool(
             .trim()
             .min(1)
             .describe('Target session UUID or Factory session URL (find via `discover` or `search_sessions`).'),
-          body: z.string().min(1).max(32_000).describe('Message body.'),
+          ...messageFields,
         })
         .strict(),
       outputSchema: z.object({
@@ -127,6 +137,7 @@ export function registerSendMessageTool(
           callerId,
           to: args.to,
           body: args.body,
+          ...(args.attachments && { attachments: args.attachments }),
         });
         return structuredResult({
           droidMessageId: result.droidMessageId!,

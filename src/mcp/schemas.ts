@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { WORKSTREAM_ACCESS } from '../core/types.js';
+
 export const sessionKindSchema = z.enum(['task', 'agent', 'orchestrator', 'session']);
 export const sessionStatusSchema = z.enum(['idle', 'pending', 'running']);
 
@@ -31,6 +33,7 @@ export const deliveryReceiptSchema = z.union([
 
 export const discoveredPeerSchema = z.object({
   sessionId: z.string(),
+  access: z.enum(WORKSTREAM_ACCESS).optional(),
   kind: sessionKindSchema,
   title: z.string(),
   status: sessionStatusSchema,

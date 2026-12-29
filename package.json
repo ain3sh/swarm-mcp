@@ -26,6 +26,8 @@
   "dependencies": {
     "@factory/droid-sdk": "^0.12.0",
     "@modelcontextprotocol/sdk": "^1.12.0",
+    "pdf-lib": "^1.17.1",
+    "sharp": "^0.34.5",
     "tsx": "^4.19.0",
     "zod": "^3.24.0"
   },
