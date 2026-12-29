@@ -1,5 +1,11 @@
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { PDFDocument } from 'pdf-lib';
+import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 
 import { FactoryApiError } from '../core/gateway.js';
@@ -10,18 +16,19 @@ import { buildStandardFixture, IDS } from './fixture.js';
 
 async function connectTestClient(enableBoards: boolean) {
   const gw = buildStandardFixture();
+  const boardStore = new MemoryBoardStore();
   const runtime = createSwarmMcpServer({
     config: {
       apiKey: 'fk-test',
       enableBoards,
     },
     gateway: gw,
-    boardStore: new MemoryBoardStore(),
+    boardStore,
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'test-droid', version: '1.0.0' });
   await Promise.all([runtime.server.connect(serverTransport), client.connect(clientTransport)]);
-  return { client, gw, close: async () => Promise.all([client.close(), runtime.server.close()]) };
+  return { client, gw, boardStore, close: async () => Promise.all([client.close(), runtime.server.close()]) };
 }
 
 function callWithCaller(
@@ -60,7 +67,7 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
       const sendProps = Object.keys(
         (byName.get('send_message')?.inputSchema as { properties?: Record<string, unknown> })?.properties ?? {}
       ).sort();
-      expect(sendProps).toEqual(['body', 'to']);
+      expect(sendProps).toEqual(['attachments', 'body', 'to']);
 
       // Default SWARM_BOARDS=0 schemas do not leak board fields or scope="running"
       const sendOutProps = Object.keys(
@@ -85,6 +92,94 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
       }
     } finally {
       await close();
+    }
+  });
+
+  it.each([false, true])('sends mixed local attachments in one DM (boards=%s)', async (boards) => {
+    const { client, gw, close } = await connectTestClient(boards);
+    const dir = await mkdtemp(join(tmpdir(), 'swarm-'));
+    try {
+      const png = await sharp({ create: { width: 1, height: 1, channels: 3, background: 'red' } }).png().toBuffer();
+      const doc = await PDFDocument.create();
+      doc.addPage();
+      const pdf = Buffer.from(await doc.save());
+      const note = 'Updated café hours 東京\n';
+      const files = { 'note.txt': note, 'pixel.PNG': png, 'page.pdf': pdf };
+      const attachments = Object.keys(files).map(name => join(dir, name));
+      await Promise.all(Object.entries(files).map(([name, data]) => writeFile(join(dir, name), data)));
+
+      const result = await callWithCaller(client, 'send_message', {
+        to: IDS.agentA2, body: 'Review these files.', attachments,
+      }, IDS.agentA1);
+      expect(result.isError).toBeFalsy();
+      expect(gw.postedMessages).toHaveLength(1);
+      const [post] = gw.postedMessages;
+      expect(post?.text).not.toContain(dir);
+      expect(post?.images).toEqual([{ type: 'base64', mediaType: 'image/png', data: png.toString('base64') }]);
+      expect(post?.files).toEqual([
+        { type: 'text', mediaType: 'text/plain', mime: 'text/plain', name: 'note.txt', data: note },
+        { type: 'base64', mediaType: 'application/pdf', name: 'page.pdf', data: pdf.toString('base64') },
+      ]);
+    } finally {
+      await close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('checks policy and board targets before reading files, and never posts a partial DM', async () => {
+    const { client, gw, boardStore, close } = await connectTestClient(true);
+    const dir = await mkdtemp(join(tmpdir(), 'swarm-'));
+    try {
+      const send = (to: string, attachments: string[]) =>
+        callWithCaller(client, 'send_message', { to, body: 'Review', attachments }, IDS.wsA);
+      const missing = join(dir, 'missing.txt');
+      for (const [to, why] of [
+        [IDS.agentB1, 'Policy denied'],
+        [workstreamChannelId(IDS.wsA), 'Board channels'],
+        ['ch:updates', 'Board channels'],
+      ] as const) {
+        const result = await send(to, [missing]);
+        expect(result.isError).toBe(true);
+        expect(result.content).toMatchObject([{ text: expect.stringContaining(why) }]);
+      }
+      expect(await boardStore.listChannels()).toEqual([]);
+
+      const good = join(dir, 'ok.txt');
+      const bad = join(dir, 'binary');
+      const alias = join(dir, 'alias');
+      await writeFile(good, 'safe');
+      await writeFile(bad, Buffer.from([0xc3, 0x28]));
+      await writeFile(join(dir, '.env'), 'private');
+      await symlink(join(dir, '.env'), alias);
+      for (const path of [missing, 'relative.txt', dir, bad, alias]) {
+        expect((await send(IDS.agentA1, [good, path])).isError).toBe(true);
+      }
+      expect(gw.postedMessages).toEqual([]);
+      expect((await send(IDS.agentA1, [good])).isError).toBeFalsy();
+    } finally {
+      await close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces text and aggregate byte limits without a separate file-count cap', async () => {
+    const { client, gw, close } = await connectTestClient(false);
+    const dir = await mkdtemp(join(tmpdir(), 'swarm-'));
+    try {
+      const path = join(dir, 'report.txt');
+      const send = (count: number) => callWithCaller(client, 'send_message', {
+        to: IDS.agentA2, body: 'Review', attachments: Array(count).fill(path),
+      }, IDS.agentA1);
+      await writeFile(path, 'é'.repeat(256 * 1024));
+      expect((await send(12)).isError).toBeFalsy();
+      expect(gw.postedMessages[0]?.files).toHaveLength(12);
+      expect((await send(31)).isError).toBe(true);
+      await writeFile(path, 'é'.repeat(256 * 1024) + 'x');
+      expect((await send(1)).isError).toBe(true);
+      expect(gw.postedMessages).toHaveLength(1);
+    } finally {
+      await close();
+      await rm(dir, { recursive: true, force: true });
     }
   });
 

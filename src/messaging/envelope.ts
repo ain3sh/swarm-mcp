@@ -1,5 +1,6 @@
 import type { FactoryGateway, PostMessageParams } from '../core/gateway.js';
 import { formatIsoTimestamp, type ChannelId, type DeliveryReceipt, type SessionIdentity } from '../core/types.js';
+import { prepareAttachments } from './attachments.js';
 
 export interface DeliverInput {
   messageId: string;
@@ -8,6 +9,7 @@ export interface DeliverInput {
   sender: SessionIdentity;
   recipient: SessionIdentity;
   body: string;
+  attachments?: string[];
 }
 
 /**
@@ -86,6 +88,7 @@ export class DeliverySink {
       const response = await this.gateway.postMessage({
         sessionId: input.recipient.sessionId,
         text,
+        ...(input.attachments && await prepareAttachments(input.attachments, text)),
         sender: buildApiSender(input.sender, input.recipient),
         idempotencyKey: `${input.messageId}_${input.recipient.sessionId}`.slice(0, 128),
       });

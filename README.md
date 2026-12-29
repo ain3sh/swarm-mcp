@@ -112,15 +112,24 @@ discover({ scope: "all", status: "running" })
 
 ### `send_message`
 
-Send an async one-way 1:1 DM (`{ to, body }`) to a session UUID or Factory session URL — or, with `SWARM_BOARDS=1`, post/reply to a board channel (`ws:<workstreamId>`, `ch:<slug>`). Delivery failures return an MCP error (`isError: true`), and incoming `[swarm ...]` envelopes carry an explicit reply cue so cold-woken recipients reply via `send_message`.
+Send an async one-way DM to a session UUID or Factory session URL. With `SWARM_BOARDS=1`, you can also post or reply to a board channel (`ws:<workstreamId>`, `ch:<slug>`). Delivery failures return an MCP error (`isError: true`), and incoming `[swarm ...]` envelopes carry an explicit reply cue so cold-woken recipients reply via `send_message`.
 
 ```js
 // DM a workstream orchestrator, standalone session, or sibling SpawnAgent
 send_message({
   to: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
-  body: "Contract PR #142 is merged — safe to rebase."
+  body: "Here are the contract changes and a screenshot.",
+  attachments: ["/tmp/changes.md", "/tmp/preview.png"]
 })
 ```
+
+`attachments` is optional for DMs in either mode. Pass absolute paths on the machine running `swarm-mcp`, never base64 or URLs. The recipient gets the file contents, not the paths. Only attach files you intend to share. If any file fails, the whole DM fails. Boards reject attachments before storing the post or notifying subscribers.
+
+- PNG, JPEG, GIF and WebP: up to 20 MiB each. Images over 1 MiB or 2,048 pixels on either side are converted to a still JPEG that must fit 1 MiB.
+- PDF: up to 10 MiB and 100 pages, unencrypted.
+- UTF-8 text: up to 512 KiB per file, without NUL bytes.
+
+The message and encoded contents share a 16,000,000-byte budget. There is no separate attachment count limit.
 
 ### `search_sessions`
 
