@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { topicChannelId, workstreamChannelId } from '../core/types.js';
-import { ContextSpaceBoardStore, resolveEffectiveSubscribers } from '../messaging/board-store.js';
+import { POST_KINDS, topicChannelId, workstreamChannelId, type Follow } from '../core/types.js';
+import { ContextSpaceBoardStore, wakeFollowers } from '../messaging/board-store.js';
 import { FakeFactoryGateway, IDS, makeOrchestrator } from './fixture.js';
 
 const board = { channelId: workstreamChannelId(IDS.wsA), spaceId: 'space_ws_a' };
@@ -22,7 +22,7 @@ describe('ContextSpaceBoardStore', () => {
     expect(reply.localSeq).toBe(1);
     await expect(store.appendMessage({ ...message, threadId: reply.id })).rejects.toThrow(/Cannot nest/);
     const thread = { ...reader, threadId: root.id };
-    await store.upsertSubscription({ ...thread, delivery: 'passive' });
+    await store.upsertSubscription(thread, { delivery: 'passive' });
     const first = await store.readMessages({ ...thread, limit: 1 });
     expect(first.messages).toEqual([root]);
     expect((await store.readMessages({ ...thread, cursor: first.cursor })).messages).toEqual([reply]);
@@ -55,7 +55,7 @@ describe('ContextSpaceBoardStore', () => {
     for (let i = 0; i < 100; i++) await store.appendMessage({ ...message, senderId: randomUUID() });
     for (const root of roots) {
       const thread = { ...reader, threadId: root.id };
-      await store.upsertSubscription({ ...thread, delivery: 'passive' });
+      await store.upsertSubscription(thread, { delivery: 'passive' });
       const page = await store.readMessages(thread);
       expect(page.messages).toEqual([root]);
       expect(page.cursor).toEqual({ [IDS.wsA]: root.localSeq });
@@ -89,13 +89,13 @@ describe('ContextSpaceBoardStore', () => {
     const gw = new FakeFactoryGateway();
     gw.addSession(makeOrchestrator(IDS.wsA, 'Lead', { spaceId: board.spaceId }));
     const store = new ContextSpaceBoardStore(gw, randomUUID);
-    await store.upsertSubscription({ ...reader, delivery: 'passive' });
+    await store.upsertSubscription(reader, { delivery: 'passive' });
     await store.appendMessage({ ...message, topic: 'Build' });
-    const update = { ...reader, delivery: 'wake' as const, topic: 'Deploy' };
-    await store.upsertSubscription(update);
+    const renamed = { ...reader, topic: 'Deploy' };
+    await store.upsertSubscription(renamed, { delivery: 'wake' });
     expect(await store.list([IDS.wsA])).toMatchObject([{ topic: 'Build' }]);
     await store.removeSubscription(reader);
-    await store.upsertSubscription(update);
+    await store.upsertSubscription(renamed, { delivery: 'wake' });
     expect(await store.inspect({ channel: board.channelId })).toMatchObject({ channel: { topic: 'Build' } });
   });
 
@@ -106,7 +106,7 @@ describe('ContextSpaceBoardStore', () => {
     try {
       await store.appendMessage({ ...message, topic: 'Kickoff' });
       clock.mockReturnValue(10);
-      await store.upsertSubscription({ ...reader, delivery: 'passive', topic: 'Later' });
+      await store.upsertSubscription({ ...reader, topic: 'Later' }, { delivery: 'passive' });
       const list = gw.listContextDocuments.bind(gw);
       gw.listContextDocuments = async (...args) => (await list(...args)).reverse();
       gw.addSession(makeOrchestrator(IDS.wsA, 'Lead', { spaceId: board.spaceId }));
@@ -121,11 +121,11 @@ describe('ContextSpaceBoardStore', () => {
     const store = new ContextSpaceBoardStore(gw, randomUUID);
     gw.spaces.set('org', { id: 'org', name: 'swarm-boards', accessScope: 'organization' });
     const topic = { ...reader, spaceId: 'org', channelId: topicChannelId('releases.') };
-    await store.upsertSubscription({ ...topic, delivery: 'passive', topic: 'Release coordination' });
-    await store.upsertSubscription({ ...reader, delivery: 'passive' });
+    await store.upsertSubscription({ ...topic, topic: 'Release coordination' }, { delivery: 'passive' });
+    await store.upsertSubscription(reader, { delivery: 'passive' });
     await store.appendMessage(message);
     const { cursor } = await store.readMessages(reader);
-    const updated = await store.upsertSubscription({ ...reader, delivery: 'wake' });
+    const updated = await store.upsertSubscription(reader, { delivery: 'wake' });
     expect(updated.cursors.all).toEqual(cursor);
     gw.addSession(makeOrchestrator(IDS.wsA, 'Lead', { spaceId: board.spaceId }));
     const channels = await store.list([IDS.wsA]);
@@ -138,6 +138,62 @@ describe('ContextSpaceBoardStore', () => {
     expect(await store.removeSubscription(reader)).toBe(true);
     expect(await store.removeSubscription(reader)).toBe(false);
     expect(await store.listSubscribers(board)).toEqual([]);
+  });
+
+  it('stores the kinds a wake follow names in one form and clears them without losing its place', async () => {
+    const gw = new FakeFactoryGateway();
+    const store = new ContextSpaceBoardStore(gw, randomUUID);
+    await store.upsertSubscription(reader, { delivery: 'passive' });
+    await store.appendMessage(message);
+    const { cursor } = await store.readMessages(reader);
+    const saved = () => [...gw.docs.values()].find(doc => doc.path.includes('/subs/'))!.version;
+
+    const filtered = await store.upsertSubscription(reader, { delivery: 'wake', kinds: ['question', 'handoff', 'question'] });
+    expect(filtered).toMatchObject({ delivery: 'wake', kinds: ['handoff', 'question'], cursors: { all: cursor } });
+    const version = saved();
+    await store.upsertSubscription(reader, { delivery: 'wake', kinds: ['question', 'handoff'] });
+    expect(saved()).toBe(version);
+    expect(await store.listSubscribers(board)).toEqual([filtered]);
+
+    const every = await store.upsertSubscription(reader, { delivery: 'wake', kinds: [...POST_KINDS] });
+    expect(every).not.toHaveProperty('kinds');
+    expect(every.cursors.all).toEqual(cursor);
+    const none = await store.upsertSubscription(reader, { delivery: 'wake', kinds: [] });
+    expect(none).toMatchObject({ delivery: 'passive', cursors: { all: cursor } });
+    expect(none).not.toHaveProperty('kinds');
+    const kept = saved();
+    await expect(store.upsertSubscription(reader, { delivery: 'loud' } as never)).rejects.toThrow(/delivery must be/);
+    expect(saved()).toBe(kept);
+  });
+
+  it('reads a hand-edited follow in its one form, and one that names no post kind as passive', async () => {
+    const gw = new FakeFactoryGateway();
+    const store = new ContextSpaceBoardStore(gw, randomUUID);
+    await store.upsertSubscription(reader, { delivery: 'wake' });
+    await store.upsertSubscription({ ...board, sessionId: IDS.agentA2 }, { delivery: 'wake' });
+    const doc = () => [...gw.docs.values()].find(d => d.path.endsWith(`${reader.sessionId}.json`))!;
+    const edit = (kinds: unknown) => gw.updateContextDocument(
+      board.spaceId, doc().id, doc().version,
+      JSON.stringify({ current: { delivery: 'wake', kinds, cursors: {}, updatedAt: 1 } })
+    );
+    const question = { senderId: IDS.wsA, kind: 'question' as const };
+
+    await edit(['question', 'handoff', 'question']);
+    const { version } = doc();
+    expect(await store.upsertSubscription(reader, { delivery: 'wake', kinds: ['handoff', 'question'] }))
+      .toMatchObject({ kinds: ['handoff', 'question'] });
+    expect(doc().version).toBe(version);
+
+    for (const kinds of [[], ['not-a-kind'], 'question', null]) {
+      await edit(kinds);
+      const subs = await store.listSubscribers(board);
+      expect(subs.find(sub => sub.sessionId === reader.sessionId)).toEqual({
+        channelId: board.channelId, threadId: '', sessionId: reader.sessionId, delivery: 'passive', cursors: {}, updatedAt: 1,
+      });
+      expect(wakeFollowers(subs, question)).toEqual([IDS.agentA2]);
+    }
+    await store.upsertSubscription(reader, { delivery: 'wake' });
+    expect(wakeFollowers(await store.listSubscribers(board), question)).toHaveLength(2);
   });
 
   it('retries a conflicted writer tail without losing or duplicating rows and rotates bounded segments', async () => {
@@ -170,7 +226,7 @@ describe('ContextSpaceBoardStore', () => {
     const store = new ContextSpaceBoardStore(gw, randomUUID);
     await store.appendMessage({ ...message, topic: 'Kickoff' });
     await store.appendMessage({ ...message, senderId: IDS.agentA1 });
-    await store.upsertSubscription({ ...reader, delivery: 'wake' });
+    await store.upsertSubscription(reader, { delivery: 'wake' });
     const lists = vi.spyOn(gw, 'listContextDocuments');
     const reads = vi.spyOn(gw, 'getContextDocumentByPath');
     const view = await store.inspect({ channel: board.channelId });
@@ -217,21 +273,24 @@ describe('ContextSpaceBoardStore', () => {
   });
 });
 
-describe('resolveEffectiveSubscribers', () => {
-  it('applies wake > passive precedence across channel + thread subs and excludes sender', () => {
+describe('wakeFollowers', () => {
+  it('names each wake follower of the channel or thread that takes the kind, once, and never the sender', () => {
     const ch = workstreamChannelId(IDS.wsA);
+    const sub = (sessionId: string, threadId: string, follow: Follow) =>
+      ({ channelId: ch, threadId, sessionId, cursors: {}, updatedAt: 1, ...follow });
     const subs = [
-      { channelId: ch, threadId: '', sessionId: IDS.agentA1, delivery: 'passive' as const, cursors: {}, updatedAt: 1 },
-      { channelId: ch, threadId: 'root-1', sessionId: IDS.agentA1, delivery: 'wake' as const, cursors: {}, updatedAt: 2 },
-      { channelId: ch, threadId: '', sessionId: IDS.agentA2, delivery: 'passive' as const, cursors: {}, updatedAt: 1 },
-      { channelId: ch, threadId: 'root-1', sessionId: IDS.wsA, delivery: 'wake' as const, cursors: {}, updatedAt: 2 },
-      { channelId: ch, threadId: 'other-thread', sessionId: IDS.wsB, delivery: 'wake' as const, cursors: {}, updatedAt: 2 },
+      sub(IDS.agentA1, '', { delivery: 'passive' }),
+      sub(IDS.agentA1, 'root-1', { delivery: 'wake' }),
+      sub(IDS.agentA2, '', { delivery: 'wake', kinds: ['handoff', 'question'] }),
+      sub(IDS.agentA2, 'root-1', { delivery: 'passive' }),
+      sub(IDS.agentB1, '', { delivery: 'wake' }),
+      sub(IDS.agentB1, 'root-1', { delivery: 'wake' }),
+      sub(IDS.wsA, 'root-1', { delivery: 'wake' }),
+      sub(IDS.wsB, 'other-thread', { delivery: 'wake' }),
     ];
-
-    const effective = resolveEffectiveSubscribers(subs, 'root-1', IDS.wsA);
-    expect(effective).toEqual([
-      { sessionId: IDS.agentA1, delivery: 'wake' },
-      { sessionId: IDS.agentA2, delivery: 'passive' },
-    ]);
+    const reply = { senderId: IDS.wsA, threadId: 'root-1' };
+    expect(wakeFollowers(subs, { ...reply, kind: 'finding' })).toEqual([IDS.agentA1, IDS.agentB1]);
+    expect(wakeFollowers(subs, { ...reply, kind: 'question' })).toEqual([IDS.agentA1, IDS.agentA2, IDS.agentB1]);
+    expect(wakeFollowers(subs, { senderId: IDS.agentB1, kind: 'handoff' })).toEqual([IDS.agentA2]);
   });
 });

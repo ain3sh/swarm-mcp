@@ -65,6 +65,7 @@ const messages = z.array(z.union([
   page.extend({ kind: z.literal('label'), target: z.string(), label: z.enum(LABELS) }),
 ]));
 const delivery = z.enum(['passive', 'wake', 'off']);
+const kinds = z.array(z.enum(POST_KINDS)).min(1);
 const failure = z.object({ to: z.string(), reason: z.string() });
 
 async function result(action: () => Promise<Record<string, unknown>>) {
@@ -143,13 +144,20 @@ export function registerBoardTools(server: McpServer, messaging: SwarmMessagingS
   }));
 
   server.registerTool('board_follow', {
-    description: 'Set delivery. Off forgets this follow and its position.',
-    inputSchema: z.object({ channel, thread_id, delivery }).strict(),
-    outputSchema: z.object({ delivery }),
+    description: 'Set delivery. Wake can name kinds. Off forgets this follow and its position.',
+    inputSchema: z.object({
+      channel, thread_id, delivery,
+      kinds: kinds.optional().describe('Wake only for these post kinds. Omit for all.'),
+    }).strict(),
+    outputSchema: z.object({ delivery, kinds: kinds.optional() }),
     annotations: { ...write, idempotentHint: true, destructiveHint: true },
-  }, (args, extra) => result(() =>
-    messaging.follow(extractCallerSessionId(extra), args.channel, args.delivery, args.thread_id)
-  ));
+  }, ({ channel, thread_id, delivery, kinds }, extra) => result(async () => {
+    if (kinds && delivery !== 'wake') throw new Error('kinds applies to a wake follow only.');
+    return messaging.follow(
+      extractCallerSessionId(extra), channel,
+      delivery === 'wake' ? { delivery, ...(kinds && { kinds }) } : { delivery }, thread_id
+    );
+  }));
 
   server.registerTool('board_label', {
     description: 'Annotate silently. Never edits the target.',

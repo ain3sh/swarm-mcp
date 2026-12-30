@@ -16,7 +16,7 @@ import {
   type BoardRecord,
   type ChannelId,
   type ChannelRecord,
-  type DeliveryMode,
+  type Follow,
   type Subscription,
 } from '../core/types.js';
 
@@ -53,7 +53,7 @@ interface ReadInput extends Reader {
   limit?: number;
 }
 
-type SubscriptionState = Pick<Subscription, 'delivery' | 'cursors' | 'updatedAt'>;
+type SubscriptionState = Follow & Pick<Subscription, 'cursors' | 'updatedAt'>;
 interface SubscriberState {
   topic?: string;
   current: SubscriptionState | null;
@@ -81,33 +81,19 @@ interface HumanPost {
   topic?: string;
 }
 
-const DELIVERY_RANK: Record<DeliveryMode, number> = {
-  passive: 0,
-  wake: 1,
-};
-
 /**
- * Given all subscriptions matching channel (`threadId === ''`) and thread
- * (`threadId === rootMsgId`), returns deduplicated recipients with their
- * strongest effective delivery mode, excluding the sender.
+ * The sessions whose `wake` follows match a post: its channel or thread and its kind, never its sender.
+ * Takes one channel's subscriptions.
  */
-export function resolveEffectiveSubscribers(
+export function wakeFollowers(
   subscriptions: readonly Subscription[],
-  threadId: string | undefined,
-  senderId: string
-): Array<{ sessionId: string; delivery: DeliveryMode }> {
-  const best = new Map<string, DeliveryMode>();
-  for (const sub of subscriptions) {
-    if (sub.sessionId === senderId) continue;
-    const matches =
-      sub.threadId === '' || (threadId !== undefined && sub.threadId === threadId);
-    if (!matches) continue;
-    const prev = best.get(sub.sessionId);
-    if (!prev || DELIVERY_RANK[sub.delivery] > DELIVERY_RANK[prev]) {
-      best.set(sub.sessionId, sub.delivery);
-    }
-  }
-  return [...best.entries()].map(([sessionId, delivery]) => ({ sessionId, delivery }));
+  post: Pick<BoardRecord, 'senderId' | 'threadId'> & { kind: PostKind }
+): string[] {
+  return [...new Set(subscriptions.filter(sub =>
+    sub.delivery === 'wake' && sub.sessionId !== post.senderId &&
+    (sub.threadId === '' || sub.threadId === post.threadId) &&
+    (!sub.kinds || sub.kinds.includes(post.kind))
+  ).map(sub => sub.sessionId))];
 }
 
 interface Mutation<T> { value: T; write: boolean }
@@ -190,11 +176,26 @@ function parseRow(line: string): BoardRecord {
 
 function parseState(body: string): SubscriberState {
   const state: SubscriberState = JSON.parse(body);
-  if (state.current !== null && (!['passive', 'wake'].includes(state.current.delivery) ||
-      !Number.isFinite(state.current.updatedAt) || !state.current.cursors)) {
-    throw new Error('Invalid board subscription.');
-  }
+  const { current } = state;
+  if (current === null) return state;
+  if (!Number.isFinite(current.updatedAt) || !current.cursors) throw new Error('Invalid board subscription.');
+  state.current = { ...canonicalFollow(current), cursors: current.cursors, updatedAt: current.updatedAt };
   return state;
+}
+
+/**
+ * The one form of a follow, checked where it is written and where it is read: kinds in `POST_KINDS` order,
+ * no list when it names every kind, `passive` when it names none. Space members can edit the stored
+ * document, so `kinds` may hold anything.
+ */
+function canonicalFollow(follow: Follow): Follow {
+  if (follow.delivery === 'passive') return { delivery: 'passive' };
+  if (follow.delivery !== 'wake') throw new Error('Invalid follow: delivery must be passive or wake.');
+  if (follow.kinds === undefined) return { delivery: 'wake' };
+  const named: unknown = follow.kinds;
+  const kinds = Array.isArray(named) ? POST_KINDS.filter(kind => named.includes(kind)) : [];
+  if (!kinds.length) return { delivery: 'passive' };
+  return kinds.length === POST_KINDS.length ? { delivery: 'wake' } : { delivery: 'wake', kinds };
 }
 
 function compare(a: BoardRecord, b: BoardRecord) {
@@ -293,10 +294,8 @@ export class ContextSpaceBoardStore {
   private async notify(board: Board, channel: ParsedChannel, message: BoardRecord, sender: BoardSender) {
     if (message.kind === 'label') return [];
     const subs = await this.listSubscribers(board, message.threadId);
-    const targets = resolveEffectiveSubscribers(subs, message.threadId, message.senderId)
-      .filter(target => target.delivery === 'wake');
     const sink = new DeliverySink(this.gateway);
-    const results = await Promise.all(targets.map(async ({ sessionId }) => {
+    const results = await Promise.all(wakeFollowers(subs, message).map(async sessionId => {
       try {
         const raw = await this.gateway.getSession(sessionId);
         const recipient = raw && classifySession(raw);
@@ -499,17 +498,12 @@ export class ContextSpaceBoardStore {
     });
   }
 
-  upsertSubscription(input: Reader & { delivery: DeliveryMode; topic?: string }): Promise<Subscription> {
-    return this.subscriber(input, state => {
-      const write = state.current?.delivery !== input.delivery;
-      if (write) {
-        state.current = {
-          delivery: input.delivery,
-          cursors: state.current?.cursors ?? {},
-          updatedAt: Date.now(),
-        };
-      }
-      const { sessionId, channelId, threadId = '' } = input;
+  async upsertSubscription(reader: Reader & { topic?: string }, follow: Follow): Promise<Subscription> {
+    const next = canonicalFollow(follow);
+    return this.subscriber(reader, state => {
+      const write = !state.current || JSON.stringify(canonicalFollow(state.current)) !== JSON.stringify(next);
+      if (write) state.current = { ...next, cursors: state.current?.cursors ?? {}, updatedAt: Date.now() };
+      const { sessionId, channelId, threadId = '' } = reader;
       return { value: { ...state.current!, sessionId, channelId, threadId }, write };
     });
   }

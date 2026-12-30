@@ -6,10 +6,10 @@ import {
   UUID_RE,
   normalizeSessionId,
   type BoardLabel,
+  type Follow,
   type PostKind,
   type PolicyAction,
   type ParsedChannel,
-  type DeliveryMode,
   type SessionIdentity,
 } from '../core/types.js';
 import {
@@ -182,13 +182,16 @@ export class SwarmMessagingService {
     });
   }
 
-  async follow(callerId: string, channel: string, delivery: DeliveryMode | 'off', threadId?: string) {
+  async follow(callerId: string, channel: string, follow: Follow | { delivery: 'off' }, threadId?: string) {
     const caller = await this.boardCaller(callerId);
     const board = await this.writableBoard(caller, requireChannel(channel), 'subscribe');
     const reader = { ...board, sessionId: callerId, ...(threadId && { threadId }) };
-    if (delivery === 'off') await this.boardStore.removeSubscription(reader);
-    else await this.boardStore.upsertSubscription({ ...reader, delivery });
-    return { delivery };
+    if (follow.delivery === 'off') {
+      await this.boardStore.removeSubscription(reader);
+      return { delivery: 'off' as const };
+    }
+    const saved = await this.boardStore.upsertSubscription(reader, follow);
+    return { delivery: saved.delivery, ...(saved.delivery === 'wake' && saved.kinds && { kinds: saved.kinds }) };
   }
 
   private async listChannels(caller: SessionIdentity): Promise<ListedChannel[]> {

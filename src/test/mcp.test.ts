@@ -421,4 +421,26 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
       await close();
     }
   });
+
+  it('lets a wake follow name post kinds and refuses them on any other delivery', async () => {
+    const { client, close } = await connectTestClient();
+    try {
+      const channel = workstreamChannelId(IDS.wsA);
+      const follow = (args: Record<string, unknown>) =>
+        callWithCaller(client, 'board_follow', { channel, ...args }, IDS.agentA2);
+      expect((await follow({ delivery: 'wake', kinds: ['question'] })).structuredContent)
+        .toEqual({ delivery: 'wake', kinds: ['question'] });
+      for (const delivery of ['passive', 'off']) {
+        const refused = await follow({ delivery, kinds: ['question'] });
+        expect(refused.isError).toBe(true);
+        expect((refused.content as Array<{ text: string }>)[0]?.text).toContain('kinds');
+      }
+      for (const kinds of [[], ['label']]) {
+        expect((await follow({ delivery: 'wake', kinds })).isError).toBe(true);
+      }
+      expect((await follow({ delivery: 'wake' })).structuredContent).toEqual({ delivery: 'wake' });
+    } finally {
+      await close();
+    }
+  });
 });

@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { FactoryApiError } from '../core/gateway.js';
 import { classifySession, IdentityResolver } from '../core/identity.js';
-import { workstreamChannelId } from '../core/types.js';
+import { workstreamChannelId, type PostKind } from '../core/types.js';
 import { ContextSpaceBoardStore } from '../messaging/board-store.js';
 import { buildApiSender, DeliverySink, formatSwarmEnvelope } from '../messaging/envelope.js';
 import { SwarmMessagingService } from '../messaging/service.js';
@@ -152,7 +152,7 @@ describe('SwarmMessagingService', () => {
     expect(await svc.browse(callerId, { channel: target })).toEqual({ messages: [] });
     expect(await svc.browse(callerId, {})).toEqual({ channels: [] });
     await expect(send()).rejects.toThrow(/Create.*swarm-boards/);
-    await expect(svc.follow(callerId, target, 'wake')).rejects.toThrow(/Create/);
+    await expect(svc.follow(callerId, target, { delivery: 'wake' })).rejects.toThrow(/Create/);
     expect(gw.docs.size).toBe(0);
     const add = (id: string) => gw.spaces.set(id, { id, name: 'swarm-boards', accessScope: 'organization' });
     add('one');
@@ -187,7 +187,7 @@ describe('SwarmMessagingService', () => {
     const root = await svc.post({ callerId, channel, body: 'Root' });
     const threadId = root.messageId;
     expect([...gw.docs.values()].filter(d => d.path.includes('/subs/'))).toHaveLength(0);
-    await svc.follow(callerId, channel, 'passive', threadId);
+    await svc.follow(callerId, channel, { delivery: 'passive' }, threadId);
     const follows = () => structuredClone([...gw.docs.values()].filter(d => d.path.includes('/subs/')));
     const before = follows();
     await svc.post({ callerId, channel, threadId, body: 'Still passive.' });
@@ -196,7 +196,7 @@ describe('SwarmMessagingService', () => {
     expect(gw.postedMessages).toHaveLength(0);
     const page = { channel, threadId, limit: 1 };
     expect((await svc.inbox(callerId, page)).messages.map(m => m.id)).toEqual([threadId]);
-    await svc.follow(callerId, channel, 'wake', threadId);
+    await svc.follow(callerId, channel, { delivery: 'wake' }, threadId);
     expect(await svc.inbox(callerId, page)).toMatchObject({ messages: [{ body: 'Still passive.' }] });
   });
 
@@ -209,7 +209,7 @@ describe('SwarmMessagingService', () => {
         const callerId = IDS.agentA1;
         const channel = workstreamChannelId(IDS.wsA);
         const ids: string[] = [];
-        await svc.follow(callerId, channel, 'passive');
+        await svc.follow(callerId, channel, { delivery: 'passive' });
         for (const [symbol, size] of history) {
           ids.push((await svc.post({ callerId, channel, body: symbol.repeat(size) })).messageId);
         }
@@ -305,10 +305,10 @@ describe('SwarmMessagingService', () => {
     const channel = workstreamChannelId(IDS.wsA);
     const root = await svc.post({ callerId: IDS.wsA, channel, body: 'Root' });
     for (const callerId of [IDS.wsA, IDS.agentA1, IDS.agentA2]) {
-      await svc.follow(callerId, channel, 'wake');
+      await svc.follow(callerId, channel, { delivery: 'wake' });
     }
     const board = { channelId: channel, spaceId: 'space_ws_a' };
-    await boardStore.upsertSubscription({ ...board, sessionId: IDS.agentB1, delivery: 'wake' });
+    await boardStore.upsertSubscription({ ...board, sessionId: IDS.agentB1 }, { delivery: 'wake' });
     const post = (wake: boolean) => boardStore.postHuman({ channel, threadId: root.messageId, body: 'Reply', wake });
     const quiet = await post(false);
     const writerId = `human:${Buffer.from(IDS.wsA).toString('base64url')}`;
@@ -364,8 +364,8 @@ describe('SwarmMessagingService', () => {
     const { gw, svc } = setup();
     const wsBoard = workstreamChannelId(IDS.wsA);
 
-    await svc.follow(IDS.agentA2, wsBoard, 'passive');
-    await svc.follow(IDS.wsA, wsBoard, 'wake');
+    await svc.follow(IDS.agentA2, wsBoard, { delivery: 'passive' });
+    await svc.follow(IDS.wsA, wsBoard, { delivery: 'wake' });
 
     const post = await svc.post({
       callerId: IDS.agentA1,
@@ -374,7 +374,7 @@ describe('SwarmMessagingService', () => {
     });
     expect(post.deliveries.map((d) => d.recipientId)).toEqual([IDS.wsA]);
 
-    await svc.follow(IDS.agentA1, wsBoard, 'wake', post.messageId);
+    await svc.follow(IDS.agentA1, wsBoard, { delivery: 'wake' }, post.messageId);
     gw.postedMessages.length = 0;
     const reply = await svc.post({
       callerId: IDS.wsA,
@@ -390,5 +390,60 @@ describe('SwarmMessagingService', () => {
 
     const pull2 = await svc.inbox(IDS.agentA2, { channel: wsBoard });
     expect(pull2.messages).toHaveLength(0);
+  });
+
+  it('wakes a follow that names kinds only for those kinds, whether a session or a person posts', async () => {
+    const { svc, boardStore } = setup();
+    const channel = workstreamChannelId(IDS.wsA);
+    const woken = async (post: Promise<{ deliveries: Array<{ recipientId: string }> }>) =>
+      (await post).deliveries.map(delivery => delivery.recipientId);
+    expect(await svc.follow(IDS.wsA, channel, { delivery: 'wake', kinds: ['question', 'handoff'] }))
+      .toEqual({ delivery: 'wake', kinds: ['handoff', 'question'] });
+
+    const post = (kind: PostKind) => svc.post({ callerId: IDS.agentA1, channel, kind, body: kind });
+    expect(await woken(post('finding'))).toEqual([]);
+    const question = await post('question');
+    expect(question.deliveries.map(delivery => delivery.recipientId)).toEqual([IDS.wsA]);
+
+    // A reply is a finding unless it says otherwise, so this follow misses it until the thread is followed too.
+    const reply = () => svc.post({ callerId: IDS.agentA1, channel, threadId: question.messageId, body: 'More' });
+    expect(await woken(reply())).toEqual([]);
+    await svc.follow(IDS.wsA, channel, { delivery: 'wake' }, question.messageId);
+    expect(await woken(reply())).toEqual([IDS.wsA]);
+
+    const person = (kind: PostKind) => boardStore.postHuman({ channel, kind, body: kind, wake: true });
+    expect(await woken(person('claim'))).toEqual([]);
+    expect(await woken(person('handoff'))).toEqual([IDS.wsA]);
+
+    expect(await svc.follow(IDS.wsA, channel, { delivery: 'wake' })).toEqual({ delivery: 'wake' });
+    expect(await woken(post('finding'))).toEqual([IDS.wsA]);
+  });
+
+  it('takes only the delivery settings from a follow, so one copied from another session lands on the caller', async () => {
+    const { svc, boardStore } = setup();
+    const channel = workstreamChannelId(IDS.wsA);
+    const board = { channelId: channel, spaceId: 'space_ws_a' };
+    const root = await svc.post({ callerId: IDS.wsA, channel, body: 'Root' });
+    await svc.follow(IDS.agentA1, channel, { delivery: 'wake', kinds: ['question'] }, root.messageId);
+    const [saved] = await boardStore.listSubscribers(board, root.messageId);
+    const follows = async () => (await boardStore.listSubscribers(board, root.messageId))
+      .map(sub => `${sub.sessionId} ${sub.threadId}`).sort();
+
+    expect(await svc.follow(IDS.agentA2, channel, saved!)).toEqual({ delivery: 'wake', kinds: ['question'] });
+    expect(await follows()).toEqual([`${IDS.agentA1} ${root.messageId}`, `${IDS.agentA2} `].sort());
+    expect(await svc.follow(IDS.agentA2, channel, { ...saved!, delivery: 'off' })).toEqual({ delivery: 'off' });
+    expect(await follows()).toEqual([`${IDS.agentA1} ${root.messageId}`]);
+  });
+
+  it('refuses a follow without a delivery it knows before saving anything', async () => {
+    const { gw, svc } = setup();
+    const channel = workstreamChannelId(IDS.wsA);
+    await svc.follow(IDS.wsA, channel, { delivery: 'wake' });
+    for (const follow of ['wake', {}, { delivery: 'loud' }]) {
+      await expect(svc.follow(IDS.agentA2, channel, follow as never)).rejects.toThrow(/delivery must be/);
+    }
+    expect([...gw.docs.values()].filter(doc => doc.path.includes('/subs/'))).toHaveLength(1);
+    const post = await svc.post({ callerId: IDS.agentA1, channel, body: 'Still heard' });
+    expect(post.deliveries.map(delivery => delivery.recipientId)).toEqual([IDS.wsA]);
   });
 });
