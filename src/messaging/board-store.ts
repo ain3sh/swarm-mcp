@@ -67,6 +67,11 @@ export interface BoardPage {
   limit?: number;
 }
 
+export interface AgentWindow {
+  snapshot?: { through?: BoardCursor };
+  take(rows: BoardRecord[], limit: number): number;
+}
+
 interface HumanPost {
   channel: string;
   body: string;
@@ -254,14 +259,9 @@ export class ContextSpaceBoardStore {
   }
 
   async dispatch(
-    board: Board, channel: ParsedChannel, message: BoardRecord, sender: BoardSender, subscribe?: DeliveryMode
+    board: Board, channel: ParsedChannel, message: BoardRecord, sender: BoardSender
   ): Promise<{ deliveries: DeliveryReceipt[]; wakeError?: string }> {
     try {
-      if (subscribe) {
-        await this.upsertSubscription({
-          ...board, threadId: message.threadId ?? message.id, sessionId: message.senderId, delivery: subscribe,
-        });
-      }
       return { deliveries: await this.notify(board, channel, message, sender) };
     } catch (err) {
       // The append already committed. A caller retrying the post would duplicate it.
@@ -335,23 +335,37 @@ export class ContextSpaceBoardStore {
     return logs;
   }
 
-  private async records(board: Board, cursor: BoardCursor, limit: number, matches: (row: BoardRecord) => boolean) {
+  private async records(board: Board, cursor: BoardCursor, limit: number, matches: (row: BoardRecord) => boolean, snapshot?: AgentWindow['snapshot']) {
     const writers = await this.segments(board);
+    // Pin each writer at its last record, even when the first page fills before
+    // reaching that segment. Reuse the tail on single-segment logs.
+    const pin: BoardCursor | undefined = snapshot && !snapshot.through ? {} : undefined;
+    if (snapshot && pin) snapshot.through = pin;
     const logs = await Promise.all(Array.from(writers, async ([writer, segments]) => {
+      const tail = segments.at(-1)!;
+      const pinned = pin ? await this.document(board.spaceId, tail.path) : undefined;
+      if (pin && pinned) {
+        const text = pinned.body.trimEnd();
+        const row = parseRow(text.slice(text.lastIndexOf('\n') + 1));
+        if (row.senderId !== writer) throw new Error('Invalid board writer.');
+        pin[writer] = row.localSeq;
+      }
       let next = (cursor[writer] ?? 0) + 1;
+      const end = snapshot?.through ? snapshot.through[writer] ?? 0 : Infinity;
+      if (next > end) return [];
       const entries: BoardRecord[] = [];
       for (const [i, segment] of segments.entries()) {
         if ((segments[i + 1]?.start ?? Infinity) <= next) continue;
-        const { body } = await this.document(board.spaceId, segment.path);
+        const { body } = segment === tail && pinned ? pinned : await this.document(board.spaceId, segment.path);
         const lines = body.trimEnd().split('\n');
         for (let j = Math.max(0, next - segment.start); j < lines.length; j++) {
           const row = parseRow(lines[j]!);
           if (row.senderId !== writer || row.localSeq !== next) {
-            throw new Error(`Non-contiguous board log for ${writer}`);
+            throw new Error('Non-contiguous board log.');
           }
           next++;
           if (matches(row)) entries.push(row);
-          if (entries.length === limit) return entries;
+          if (entries.length === limit || next > end) return entries;
         }
       }
       return entries;
@@ -434,23 +448,26 @@ export class ContextSpaceBoardStore {
     });
   }
 
-  private async page(board: Board, input: Pick<BoardPage, 'kind' | 'threadId' | 'limit'>, from: BoardCursor) {
+  private async page(board: Board, input: Pick<BoardPage, 'kind' | 'threadId' | 'limit'>, from: BoardCursor,
+    window?: AgentWindow) {
     const limit = Math.min(Math.max(input.limit ?? 30, 1), 100);
-    const messages = await this.records(board, from, limit, row =>
+    const rows = await this.records(board, from, limit + (window ? 1 : 0), row =>
       (!input.threadId || input.threadId === row.id || input.threadId === row.threadId) &&
-      (!input.kind || input.kind === row.kind)
+      (!input.kind || input.kind === row.kind), window?.snapshot
     );
+    const messages = window ? rows.slice(0, window.take(rows, limit)) : rows;
     const cursor = { ...from };
     for (const row of messages) cursor[row.senderId] = row.localSeq;
-    return { messages, cursor };
+    return { messages, cursor, ...(messages.length < rows.length && { more: true }) };
   }
 
-  async readMessages(input: ReadInput) {
+  async readMessages(input: ReadInput, window?: AgentWindow) {
     const view = input.kind ?? 'all';
-    const read = (from: BoardCursor) => this.page(input, input, from);
+    const read = (from: BoardCursor) => this.page(input, input, from, window);
     if (input.cursor) return read(input.cursor);
 
     return this.subscriber(input, async ({ current }) => {
+      if (window && !current) throw new Error('Follow this channel or thread first, or use board_read to preview.');
       const value = await read(current?.cursors[view] ?? {});
       if (!current || !value.messages.length) return { value, write: false };
       current.cursors[view] = value.cursor;
@@ -505,15 +522,24 @@ export class ContextSpaceBoardStore {
     return results.flat();
   }
 
-  async list(workstreamIds: string[] = [], includeTopics = true) {
+  /** Every listed channel with the space it was read from, in `list` order. */
+  async index(workstreamIds: string[] = [], includeTopics = true) {
+    const read = async (spaceId: string, prefix: string) =>
+      (await this.channels(spaceId, prefix)).map(channel => ({ channel, spaceId }));
     const results = await Promise.all(workstreamIds.map(async id => {
       const channel = requireChannel(workstreamChannelId(id));
       const spaceId = await this.workstreamSpace(id);
-      return spaceId ? this.channels(spaceId, pathFor(channel.id)) : [];
+      return spaceId ? read(spaceId, pathFor(channel.id)) : [];
     }));
     const org = includeTopics && await this.topicSpace();
-    if (org) results.push(await this.channels(org, CHANNEL_PREFIX));
-    return results.flat().sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
+    if (org) results.push(await read(org, CHANNEL_PREFIX));
+    return results.flat().sort((a, b) =>
+      b.channel.createdAt - a.channel.createdAt || a.channel.id.localeCompare(b.channel.id)
+    );
+  }
+
+  async list(workstreamIds?: string[], includeTopics?: boolean) {
+    return (await this.index(workstreamIds, includeTopics)).map(entry => entry.channel);
   }
 
   private async channels(spaceId: string, prefix: string): Promise<ChannelRecord[]> {

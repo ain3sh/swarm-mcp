@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { FactoryApiError } from '../core/gateway.js';
@@ -31,7 +32,7 @@ describe('Delivery envelope and sender attribution', () => {
         body: 'API contract frozen.',
       })
     ).toBe(
-      `[swarm from=${IDS.agentA1} msg=m-2 · reply via swarm send_message(to="${ch}", thread_id="t-1") only if needed; plain text stays local]\n\nAPI contract frozen.`
+      `[swarm from=${IDS.agentA1} msg=m-2 · reply via swarm board_post(channel="${ch}", thread_id="t-1", body="…") only if needed; plain text stays local]\n\nAPI contract frozen.`
     );
   });
 
@@ -76,12 +77,10 @@ describe('SwarmMessagingService', () => {
       to: `https://app.factory.ai/sessions/${IDS.agentA2}`,
       body: 'Exported /api/oauth/callback.',
     });
-    expect(sent.channelId).toBeUndefined();
     expect(sent.recipientId).toBe(IDS.agentA2);
     expect(sent.recipientTitle).toBe('Frontend Login Worker');
     expect(sent.recipientKind).toBe('agent');
     expect(sent.droidMessageId).toBeTruthy();
-    expect(sent.deliveries[0]?.status).toBe('delivered');
     expect(gw.postedMessages).toHaveLength(1);
     expect(gw.postedMessages[0]?.sessionId).toBe(IDS.agentA2);
     expect(gw.postedMessages[0]?.text).toContain(`[swarm · reply via swarm send_message(to="${IDS.agentA1}")`);
@@ -118,23 +117,23 @@ describe('SwarmMessagingService', () => {
       to: IDS.wsB,
       body: 'Can we sync on webhook auth?',
     });
-    expect(crossWs.deliveries[0]?.status).toBe('delivered');
+    expect(crossWs.droidMessageId).toBeTruthy();
 
     const ownLead = await svc.sendMessage({
       callerId: IDS.agentA1,
       to: IDS.wsA,
       body: 'PR #101 ready for review.',
     });
-    expect(ownLead.deliveries[0]?.status).toBe('delivered');
+    expect(ownLead.droidMessageId).toBeTruthy();
   });
 
-  it('rejects non-board targets on readMessages and invalid targets on sendMessage', async () => {
+  it('rejects non-board targets on browse and invalid targets on sendMessage', async () => {
     const { svc } = setup({ enableBoards: true });
     await expect(
       svc.sendMessage({ callerId: IDS.agentA1, to: `dm:${IDS.wsB}:${IDS.agentB1}`, body: 'nope' })
-    ).rejects.toThrow(/Invalid target.*recipient session UUID, ws:<workstreamId>, or ch:<topic>/);
+    ).rejects.toThrow(/Invalid target.*recipient session UUID/);
     await expect(
-      svc.readMessages({ callerId: IDS.agentA1, target: IDS.agentA2 })
+      svc.browse(IDS.agentA1, { channel: IDS.agentA2 })
     ).rejects.toThrow(/Invalid target.*Provide a board channel ID: ws:<workstreamId> or ch:<topic>/);
     const disabled = setup({ enableBoards: false });
     await expect(
@@ -145,9 +144,9 @@ describe('SwarmMessagingService', () => {
   it('lists topics even for a workstream without a space, never routing its own posts there', async () => {
     const { gw, svc } = setup();
     gw.spaces.set('org', { id: 'org', name: 'swarm-boards', accessScope: 'organization' });
-    await svc.sendMessage({ callerId: IDS.wsA, to: 'ch:deploy', body: 'Now' });
-    expect(await svc.listChannels(IDS.wsB)).toMatchObject([{ id: 'ch:deploy' }]);
-    await expect(svc.sendMessage({ callerId: IDS.wsB, to: workstreamChannelId(IDS.wsB), body: 'No' }))
+    await svc.post({ callerId: IDS.wsA, channel: 'ch:deploy', body: 'Now' });
+    expect(await svc.browse(IDS.wsB, {})).toMatchObject({ channels: [{ channel: 'ch:deploy' }] });
+    await expect(svc.post({ callerId: IDS.wsB, channel: workstreamChannelId(IDS.wsB), body: 'No' }))
       .rejects.toThrow(/no accessible board space/);
     expect([...gw.docs.values()].every(d => d.path.includes('/ch__deploy/'))).toBe(true);
   });
@@ -156,12 +155,12 @@ describe('SwarmMessagingService', () => {
     const { svc, gw } = setup({ enableBoards: true });
     const callerId = IDS.wsA;
     const target = 'ch:deploy';
-    const send = () => svc.sendMessage({ callerId, to: target, body: 'Ready' });
+    const send = () => svc.post({ callerId, channel: target, body: 'Ready' });
     gw.spaces.set('private', { id: 'private', name: 'swarm-boards', accessScope: 'members' });
-    expect((await svc.readMessages({ callerId, target })).messages).toEqual([]);
-    expect(await svc.listChannels(callerId)).toEqual([]);
+    expect(await svc.browse(callerId, { channel: target })).toEqual({ messages: [] });
+    expect(await svc.browse(callerId, {})).toEqual({ channels: [] });
     await expect(send()).rejects.toThrow(/Create.*swarm-boards/);
-    await expect(svc.subscribeChannel({ callerId, channel: target, delivery: 'wake' })).rejects.toThrow(/Create/);
+    await expect(svc.follow(callerId, target, 'wake')).rejects.toThrow(/Create/);
     expect(gw.docs.size).toBe(0);
     const add = (id: string) => gw.spaces.set(id, { id, name: 'swarm-boards', accessScope: 'organization' });
     add('one');
@@ -172,51 +171,149 @@ describe('SwarmMessagingService', () => {
       return spaces;
     };
     await send();
-    expect([...gw.docs.values()].map(d => d.spaceId)).toEqual(['one', 'one']);
+    expect([...gw.docs.values()].map(d => d.spaceId)).toEqual(['one']);
     await expect(send()).rejects.toThrow(/Multiple.*swarm-boards/);
-    await expect(svc.readMessages({ callerId, target })).rejects.toThrow(/Multiple/);
-    await expect(svc.listChannels(callerId)).rejects.toThrow(/Multiple/);
-    expect(await svc.listChannels(IDS.agentA1)).toEqual([]);
+    await expect(svc.browse(callerId, { channel: target })).rejects.toThrow(/Multiple/);
+    await expect(svc.browse(callerId, {})).rejects.toThrow(/Multiple/);
+    expect(await svc.browse(IDS.agentA1, {})).toEqual({ channels: [] });
   });
 
   it('uses the lead’s space even when a writer has stale metadata', async () => {
     const { svc, gw } = setup({ enableBoards: true });
     gw.addSession(makeAgent(IDS.agentA1, IDS.wsA, 'Worker', { spaceId: 'outdated' }));
     const target = workstreamChannelId(IDS.wsA);
-    await svc.sendMessage({ callerId: IDS.agentA1, to: target, body: 'Ready', expectReply: false });
-    expect((await svc.readMessages({ callerId: IDS.wsA, target })).messages).toHaveLength(1);
-    expect(await svc.listChannels(IDS.agentA1)).toMatchObject([{ id: target }]);
+    await svc.post({ callerId: IDS.agentA1, channel: target, body: 'Ready' });
+    expect(await svc.browse(IDS.wsA, { channel: target })).toMatchObject({ messages: [{ body: 'Ready' }] });
+    expect(await svc.browse(IDS.agentA1, {})).toMatchObject({ channels: [{ channel: target }] });
     expect(await gw.listContextDocuments('outdated')).toEqual([]);
   });
 
-  it('leaves a new post quiet by default but wakes thread participants on follow-ups', async ({ onTestFinished }) => {
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(100);
-    onTestFinished(() => clock.mockRestore());
-    const { svc } = setup();
-    const to = workstreamChannelId(IDS.wsA);
-    await svc.subscribeChannel({ callerId: IDS.wsA, channel: to, delivery: 'wake' });
-
-    const post = await svc.sendMessage({ callerId: IDS.agentA1, to, body: 'Cache miss ruled out.' });
-    expect(post.deliveries.map(d => d.recipientId)).toEqual([IDS.wsA]);
-
-    const threadId = post.messageId;
-    const reply = await svc.sendMessage({ callerId: IDS.agentA2, to, threadId, body: 'Check the lock.' });
-    expect(reply.deliveries.map(d => d.recipientId)).toEqual([IDS.wsA]);
-
-    const followUp = await svc.sendMessage({ callerId: IDS.wsA, to, threadId, body: 'Confirmed.' });
-    expect(followUp.deliveries.map(d => d.recipientId)).toEqual([IDS.agentA2]);
-
-    const page = { callerId: IDS.agentA1, target: to, threadId, limit: 1 };
-    expect((await svc.readMessages(page)).messages.map(m => m.id)).toEqual([post.messageId]);
-    expect((await svc.readMessages(page)).messages.map(m => m.id)).toEqual([reply.messageId]);
+  it('neither follows authors nor changes an existing follow on root posts and replies', async () => {
+    const { svc, gw } = setup();
+    const channel = workstreamChannelId(IDS.wsA);
+    const callerId = IDS.agentA1;
+    const root = await svc.post({ callerId, channel, body: 'Root' });
+    const threadId = root.messageId;
+    expect([...gw.docs.values()].filter(d => d.path.includes('/subs/'))).toHaveLength(0);
+    await svc.follow(callerId, channel, 'passive', threadId);
+    const follows = () => structuredClone([...gw.docs.values()].filter(d => d.path.includes('/subs/')));
+    const before = follows();
+    await svc.post({ callerId, channel, threadId, body: 'Still passive.' });
+    await svc.post({ callerId: IDS.wsA, channel, threadId, body: 'No wake.' });
+    expect(follows()).toEqual(before);
+    expect(gw.postedMessages).toHaveLength(0);
+    const page = { channel, threadId, limit: 1 };
+    expect((await svc.inbox(callerId, page)).messages.map(m => m.id)).toEqual([threadId]);
+    await svc.follow(callerId, channel, 'wake', threadId);
+    expect(await svc.inbox(callerId, page)).toMatchObject({ messages: [{ body: 'Still passive.' }] });
   });
 
+  it('partitions arbitrary escaped histories without losing the first record past the page budget', async () => {
+    await fc.assert(fc.asyncProperty(
+      fc.array(fc.tuple(fc.constantFrom('a', '"', '\n', '🧩'), fc.integer({ min: 1, max: 12_000 })), { minLength: 1, maxLength: 8 }),
+      fc.integer({ min: 1, max: 5 }),
+      async (history, limit) => {
+        const { svc } = setup();
+        const callerId = IDS.agentA1;
+        const channel = workstreamChannelId(IDS.wsA);
+        const ids: string[] = [];
+        await svc.follow(callerId, channel, 'passive');
+        for (const [symbol, size] of history) {
+          ids.push((await svc.post({ callerId, channel, body: symbol.repeat(size) })).messageId);
+        }
+        const received: string[] = [];
+        for (let i = 0; i <= ids.length; i++) {
+          const page = await svc.inbox(callerId, { channel, limit });
+          expect(page.messages.length).toBeLessThanOrEqual(limit);
+          if (page.messages.length !== 1) expect(JSON.stringify(page).length).toBeLessThanOrEqual(16_000);
+          received.push(...page.messages.map(m => m.id));
+          expect(Boolean(page.more)).toBe(received.length < ids.length);
+          if (!page.more) break;
+        }
+        expect(received).toEqual(ids);
+      }
+    ), { numRuns: 30 });
+  });
+
+  it('pins replay, rejects foreign and expired cursors, and rechecks live membership without writes', async ({ onTestFinished }) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(100);
+    onTestFinished(() => clock.mockRestore());
+    const { svc, gw } = setup();
+    const channel = workstreamChannelId(IDS.wsA);
+    const callerId = IDS.agentA1;
+    for (const body of ['A', 'B']) await svc.post({ callerId, channel, body });
+    const first = await svc.browse(callerId, { channel, limit: 1 });
+    if (!first.next_cursor) throw new Error('Missing bookmark');
+    const cursor = first.next_cursor;
+    await svc.post({ callerId, channel, body: 'C' });
+    await svc.post({ callerId: IDS.wsA, channel, body: 'D' });
+    const snapshot = structuredClone([...gw.docs.values()]);
+    const resume = () => svc.browse(callerId, { cursor });
+    await expect(svc.browse(IDS.agentA2, { cursor })).rejects.toThrow(/without cursor/);
+    await expect(svc.browse(callerId, { cursor: randomUUID() })).rejects.toThrow(/without cursor/);
+    for (let i = 0; i < 2; i++) {
+      const page = await resume();
+      expect(page).toMatchObject({ messages: [{ body: 'B' }] });
+      expect(page).not.toHaveProperty('next_cursor');
+    }
+    gw.addSession(makeAgent(callerId, IDS.wsB, 'Moved'));
+    await expect(resume()).rejects.toThrow(/members/);
+    gw.addSession(makeAgent(callerId, IDS.wsA, 'Back'));
+    clock.mockReturnValue(1_000_000);
+    await expect(resume()).rejects.toThrow(/without cursor/);
+    expect([...gw.docs.values()]).toEqual(snapshot);
+  });
+
+  it.each(['withdrawn', 'replaced', 'ambiguous'] as const)(
+    'rejects a channel-list bookmark while its organization space is %s, then resumes the same page in order',
+    async change => {
+      const { svc, gw } = setup();
+      const callerId = IDS.wsA;
+      const org = { id: 'org', name: 'swarm-boards', accessScope: 'organization' } as const;
+      gw.spaces.set(org.id, org);
+      for (const channel of ['ch:alpha', 'ch:beta', workstreamChannelId(callerId), 'ch:gamma']) {
+        await svc.post({ callerId, channel, body: 'Ready', topic: `About ${channel}` });
+      }
+      const list = async (args: Parameters<typeof svc.browse>[1]) => {
+        const page = await svc.browse(callerId, args);
+        if (!('channels' in page)) throw new Error('Expected a channel list');
+        return page;
+      };
+      const all = (await list({})).channels;
+      expect(all).toHaveLength(4);
+      const first = await list({ limit: 1 });
+      expect(first.channels).toEqual(all.slice(0, 1));
+      const cursor = first.next_cursor;
+      if (!cursor) throw new Error('Missing bookmark');
+
+      if (change !== 'ambiguous') gw.spaces.delete(org.id);
+      if (change !== 'withdrawn') gw.spaces.set('other', { ...org, id: 'other' });
+      const docs = structuredClone([...gw.docs.values()]);
+      await expect(list({ cursor })).rejects.toThrow(
+        change === 'ambiguous' ? /Multiple organization spaces/ : /without cursor/
+      );
+      if (change !== 'ambiguous') {
+        expect((await list({})).channels).toEqual(all.filter(item => item.channel.startsWith('ws:')));
+      }
+      expect([...gw.docs.values()]).toEqual(docs);
+
+      gw.spaces.delete('other');
+      gw.spaces.set(org.id, org);
+      const rest: typeof all = [];
+      for (let next: string | undefined = cursor; next;) {
+        const page = await list({ cursor: next });
+        rest.push(...page.channels);
+        next = page.next_cursor;
+      }
+      expect(rest).toEqual(all.slice(1));
+    }
+  );
   it('keeps human writers separate, verifies wake recipients and reports failures after persistence', async () => {
     const { gw, svc, boardStore } = setup();
     const channel = workstreamChannelId(IDS.wsA);
-    const root = await svc.sendMessage({ callerId: IDS.wsA, to: channel, body: 'Root', expectReply: true });
-    for (const callerId of [IDS.agentA1, IDS.agentA2]) {
-      await svc.subscribeChannel({ callerId, channel, delivery: 'wake' });
+    const root = await svc.post({ callerId: IDS.wsA, channel, body: 'Root' });
+    for (const callerId of [IDS.wsA, IDS.agentA1, IDS.agentA2]) {
+      await svc.follow(callerId, channel, 'wake');
     }
     const board = { channelId: channel, spaceId: 'space_ws_a' };
     await boardStore.upsertSubscription({ ...board, sessionId: IDS.agentB1, delivery: 'wake' });
@@ -263,7 +360,7 @@ describe('SwarmMessagingService', () => {
       return list(spaceId, prefix, include);
     };
     const result = await boardStore.postHuman({ channel, body: 'Persist once', wake: true });
-    const agent = await svc.sendMessage({ callerId: IDS.agentA1, to: channel, body: 'Reply', threadId: result.message.id });
+    const agent = await svc.post({ callerId: IDS.agentA1, channel, body: 'Reply', threadId: result.message.id });
     for (const post of [result, agent]) {
       expect(post).toMatchObject({ deliveries: [], wakeError: 'Subscription lookup failed' });
     }
@@ -271,36 +368,35 @@ describe('SwarmMessagingService', () => {
     expect((await boardStore.inspect({ channel })).messages.map(row => row.id)).toEqual([result.message.id, agent.messageId]);
   });
 
-  it('board pub/sub wakes only wake subscribers, keeps passive readers quiet, and auto-subscribes thread participants', async () => {
+  it('board pub/sub wakes only wake subscribers, keeps passive readers quiet, and respects explicit thread follows', async () => {
     const { gw, svc } = setup({ enableBoards: true });
     const wsBoard = workstreamChannelId(IDS.wsA);
 
-    await svc.subscribeChannel({ callerId: IDS.agentA2, channel: wsBoard, delivery: 'passive' });
-    await svc.subscribeChannel({ callerId: IDS.wsA, channel: wsBoard, delivery: 'wake' });
+    await svc.follow(IDS.agentA2, wsBoard, 'passive');
+    await svc.follow(IDS.wsA, wsBoard, 'wake');
 
-    const post = await svc.sendMessage({
+    const post = await svc.post({
       callerId: IDS.agentA1,
-      to: wsBoard,
+      channel: wsBoard,
       body: 'Question: keep refresh tokens in Redis?',
-      expectReply: true,
     });
     expect(post.deliveries.map((d) => d.recipientId)).toEqual([IDS.wsA]);
 
+    await svc.follow(IDS.agentA1, wsBoard, 'wake', post.messageId);
     gw.postedMessages.length = 0;
-    const reply = await svc.sendMessage({
+    const reply = await svc.post({
       callerId: IDS.wsA,
-      to: wsBoard,
+      channel: wsBoard,
       threadId: post.messageId,
       body: 'Yes, Redis with 7d TTL.',
-      expectReply: false,
     });
     expect(reply.deliveries.map((d) => d.recipientId)).toEqual([IDS.agentA1]);
 
-    const pull1 = await svc.readMessages({ callerId: IDS.agentA2, target: wsBoard });
+    const pull1 = await svc.inbox(IDS.agentA2, { channel: wsBoard });
     expect(pull1.messages).toHaveLength(2);
-    expect(pull1.cursor).toEqual({ [IDS.agentA1]: 1, [IDS.wsA]: 1 });
+    expect(pull1).not.toHaveProperty('cursor');
 
-    const pull2 = await svc.readMessages({ callerId: IDS.agentA2, target: wsBoard });
+    const pull2 = await svc.inbox(IDS.agentA2, { channel: wsBoard });
     expect(pull2.messages).toHaveLength(0);
   });
 });

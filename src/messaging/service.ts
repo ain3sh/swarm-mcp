@@ -5,67 +5,34 @@ import { authorize, canUseTopics } from '../core/policy.js';
 import {
   UUID_RE,
   normalizeSessionId,
-  type BoardCursor,
-  type BoardRecord,
   type BoardLabel,
   type PostKind,
   type PolicyAction,
   type ParsedChannel,
-  type ChannelId,
-  type ChannelRecord,
   type DeliveryMode,
-  type DeliveryReceipt,
   type SessionIdentity,
-  type SessionKind,
-  type SessionStatus,
-  type Subscription,
   type SwarmPolicyConfig,
 } from '../core/types.js';
+import {
+  Bookmarks, pageSize, project, projectChannel, type BrowsePage, type ListedChannel,
+} from './board-pages.js';
 import { prepareAttachments } from './attachments.js';
 import { requireChannel, type BoardPage, type ContextSpaceBoardStore } from './board-store.js';
 import type { DeliverySink } from './envelope.js';
 
 export interface SendMessageInput {
   callerId: string;
-  /** Target session UUID (1:1 DM) or board channel ID (`ws:<id>` / `ch:<slug>`). */
   to: string;
   body: string;
   attachments?: string[];
-  kind?: PostKind;
-  threadId?: string;
-  expectReply?: boolean;
-  topic?: string;
 }
 
-export interface SendMessageOutput {
-  messageId: string;
-  droidMessageId?: string;
-  recipientId?: string;
-  recipientTitle?: string;
-  recipientKind?: SessionKind;
-  recipientStatus?: SessionStatus;
-  channelId?: ChannelId;
-  threadId?: string;
-  localSeq?: number;
-  deliveries: DeliveryReceipt[];
-  wakeError?: string;
-}
-
-export interface ReadMessagesInput {
-  callerId: string;
-  /** Board channel ID (`ws:<id>` or `ch:<slug>`). */
-  target: string;
-  threadId?: string;
-  cursor?: BoardCursor;
-  kind?: BoardRecord['kind'];
-  limit?: number;
-}
-
-export interface SubscribeChannelInput {
+interface PostInput {
   callerId: string;
   channel: string;
+  body: string;
+  kind?: PostKind;
   threadId?: string;
-  delivery: DeliveryMode;
   topic?: string;
 }
 
@@ -81,6 +48,12 @@ export class SwarmMessagingService {
     private readonly policyConfig: SwarmPolicyConfig
   ) {}
 
+  private async boardCaller(callerId: string) {
+    const caller = await this.identity.resolve(callerId, { fresh: true });
+    if (!caller || caller.archived) throw new Error('Boards require an active session.');
+    return caller;
+  }
+
   private authorizeBoard(caller: SessionIdentity, channel: ParsedChannel, action: PolicyAction) {
     const decision = authorize(caller, action, channel, this.policyConfig);
     if (!decision.allowed) throw new Error(`Policy denied: ${decision.reason}`);
@@ -91,49 +64,41 @@ export class SwarmMessagingService {
     return this.boardStore.writable(this.authorizeBoard(caller, channel, action));
   }
 
-  async sendMessage(input: SendMessageInput): Promise<SendMessageOutput> {
+  async sendMessage(input: SendMessageInput) {
     const caller = await this.identity.resolveRequired(input.callerId, 'Caller');
     const rawTarget = normalizeSessionId(input.to);
 
-    // Case 1: Session UUID (or Factory session URL) -> 1:1 DM.
-    if (UUID_RE.test(rawTarget)) {
-      if (input.kind) throw new Error('Record kinds apply only to board posts.');
-      const peer = await this.identity.resolveRequired(rawTarget, 'Recipient');
-      const decision = authorize(caller, 'post', { kind: 'dm', peer }, this.policyConfig);
-      if (!decision.allowed) {
-        throw new Error(`Policy denied: ${decision.reason}`);
-      }
-      const messageId = randomUUID();
-      const receipt = await this.delivery.deliver({
-        messageId,
-        sender: caller,
-        recipient: peer,
-        body: input.body,
-        ...(input.attachments && { attachments: (text: string) => prepareAttachments(input.attachments!, text) }),
-      });
-      if (receipt.status === 'failed') {
-        throw new Error(
-          `Failed to deliver message to "${peer.title}" (${peer.sessionId}): ${receipt.error}`
-        );
-      }
-      return {
-        messageId,
-        droidMessageId: receipt.droidMessageId,
-        recipientId: peer.sessionId,
-        recipientTitle: peer.title,
-        recipientKind: peer.kind,
-        ...(receipt.recipientStatus ? { recipientStatus: receipt.recipientStatus } : {}),
-        deliveries: [receipt],
-      };
+    if (!UUID_RE.test(rawTarget)) throw new Error('Invalid target. Provide a recipient session UUID.');
+    const peer = await this.identity.resolveRequired(rawTarget, 'Recipient');
+    const decision = authorize(caller, 'post', { kind: 'dm', peer }, this.policyConfig);
+    if (!decision.allowed) {
+      throw new Error(`Policy denied: ${decision.reason}`);
     }
-
-    const channel = requireChannel(rawTarget, this.policyConfig.enableBoards
-      ? 'a recipient session UUID, ws:<workstreamId>, or ch:<topic>'
-      : 'a recipient session UUID');
-    if (input.attachments) {
-      throw new Error('Board channels do not support attachments. Send a direct message instead.');
+    const messageId = randomUUID();
+    const receipt = await this.delivery.deliver({
+      messageId,
+      sender: caller,
+      recipient: peer,
+      body: input.body,
+      ...(input.attachments && { attachments: (text: string) => prepareAttachments(input.attachments!, text) }),
+    });
+    if (receipt.status === 'failed') {
+      throw new Error(
+        `Failed to deliver message to "${peer.title}" (${peer.sessionId}): ${receipt.error}`
+      );
     }
+    return {
+      droidMessageId: receipt.droidMessageId,
+      recipientId: peer.sessionId,
+      recipientTitle: peer.title,
+      recipientKind: peer.kind,
+      ...(receipt.recipientStatus ? { recipientStatus: receipt.recipientStatus } : {}),
+    };
+  }
 
+  async post(input: PostInput) {
+    const caller = await this.boardCaller(input.callerId);
+    const channel = requireChannel(input.channel);
     const board = await this.writableBoard(caller, channel, 'post');
     const stored = await this.boardStore.appendMessage({
       ...board,
@@ -142,62 +107,99 @@ export class SwarmMessagingService {
       senderLabel: senderLabelFor(caller),
       body: input.body,
       ...(input.threadId ? { threadId: input.threadId } : {}),
-      expectReply: input.expectReply ?? false,
+      expectReply: false,
       ...(input.topic ? { topic: input.topic } : {}),
     });
 
-    // Replies always wake. Explicit false on a root opts out of the passive cursor.
-    const subscribe = stored.threadId || input.expectReply ? 'wake' : input.expectReply === false ? undefined : 'passive';
     return {
       messageId: stored.id,
-      channelId: board.channelId,
-      threadId: stored.threadId ?? stored.id,
-      localSeq: stored.localSeq,
-      ...await this.boardStore.dispatch(board, channel, stored, caller, subscribe),
+      ...await this.boardStore.dispatch(board, channel, stored, caller),
     };
   }
 
-  async inspectChannel(callerId: string, input: BoardPage) {
-    const caller = await this.identity.resolveRequired(callerId, 'Caller');
-    this.authorizeBoard(caller, requireChannel(input.channel), 'read');
-    return this.boardStore.inspect(input);
+  private readonly bookmarks = new Bookmarks();
+
+  /** A bookmark resumes only against the space it was read from. */
+  private async sameSource(channel: ParsedChannel, spaceId: string) {
+    const board = await this.boardStore.resolve(channel);
+    if (board?.spaceId !== spaceId) throw new Error('Board changed. Start this view again without cursor.');
+    return board;
   }
 
-  async readMessages({ callerId, target, ...options }: ReadMessagesInput) {
-    const caller = await this.identity.resolveRequired(callerId, 'Caller');
-    const channel = this.authorizeBoard(caller, requireChannel(target), 'read');
+  async browse(callerId: string, input: Omit<BoardPage, 'channel' | 'cursor'> & { channel?: string; cursor?: string }) {
+    const view = input.cursor ? this.bookmarks.get(callerId, input.cursor) : input;
+    const caller = await this.boardCaller(callerId);
+    const next = randomUUID();
+    if (!('channel' in view) || !view.channel) {
+      const resumed = 'channels' in view;
+      const channels = resumed ? view.channels : await this.listChannels(caller);
+      // Every topic is read from one space; a workstream channel from its own.
+      const sources = new Map(channels.map(item => {
+        const channel = this.authorizeBoard(caller, requireChannel(item.channel), 'read');
+        return [channel.kind === 'ch' ? 'ch' : channel.id, [channel, item.spaceId]] as const;
+      }));
+      if (resumed) await Promise.all(Array.from(sources.values(), source => this.sameSource(...source)));
+      const limit = view.limit ?? 10;
+      const count = pageSize(channels, limit, 'channels', next, projectChannel);
+      return {
+        channels: channels.slice(0, count).map(projectChannel),
+        ...(count < channels.length && this.bookmarks.save(callerId, { channels: channels.slice(count), limit }, next)),
+      };
+    }
+
+    const channel = this.authorizeBoard(caller, requireChannel(view.channel), 'read');
+    const board = 'snapshot' in view
+      ? await this.sameSource(channel, view.spaceId)
+      : await this.boardStore.resolve(channel);
+    if (!board) return { messages: [] };
+    const page: BrowsePage = 'snapshot' in view ? view : {
+      ...input, spaceId: board.spaceId, channel: view.channel, limit: input.limit ?? 10, cursor: {}, snapshot: {},
+    };
+    const result = await this.boardStore.readMessages({ ...board, sessionId: callerId, ...page }, {
+      snapshot: page.snapshot,
+      take: (rows, limit) => pageSize(rows, limit, 'messages', next, project),
+    });
+    return {
+      messages: result.messages.map(project),
+      ...(result.more && this.bookmarks.save(callerId, { ...page, cursor: result.cursor }, next)),
+    };
+  }
+
+  async inbox(callerId: string, input: Omit<BoardPage, 'cursor'>) {
+    const caller = await this.boardCaller(callerId);
+    const channel = this.authorizeBoard(caller, requireChannel(input.channel), 'read');
     const board = await this.boardStore.resolve(channel);
-    if (!board) return { channelId: channel.id, messages: [], cursor: options.cursor ?? {} };
-    const page = await this.boardStore.readMessages({ ...board, sessionId: caller.sessionId, ...options });
-    return { channelId: channel.id, ...page };
+    if (!board) throw new Error('Follow this channel or thread first, or use board_read to preview.');
+    const result = await this.boardStore.readMessages({
+      ...board, sessionId: callerId, ...input, limit: input.limit ?? 10,
+    }, { take: (rows, limit) => pageSize(rows, limit, 'messages', undefined, project) });
+    return { messages: result.messages.map(project), ...(result.more && { more: true }) };
   }
 
   async labelMessage(callerId: string, channel: string, targetId: string, label: BoardLabel) {
-    const caller = await this.identity.resolveRequired(callerId, 'Caller');
+    const caller = await this.boardCaller(callerId);
     const board = await this.writableBoard(caller, requireChannel(channel), 'post');
     return this.boardStore.appendMessage({
       ...board, senderId: caller.sessionId, senderLabel: senderLabelFor(caller), kind: 'label', targetId, label,
     });
   }
 
-  async subscribeChannel({ callerId, channel, ...options }: SubscribeChannelInput): Promise<Subscription> {
-    const caller = await this.identity.resolveRequired(callerId, 'Caller');
+  async follow(callerId: string, channel: string, delivery: DeliveryMode | 'off', threadId?: string) {
+    const caller = await this.boardCaller(callerId);
     const board = await this.writableBoard(caller, requireChannel(channel), 'subscribe');
-    return this.boardStore.upsertSubscription({ ...board, sessionId: caller.sessionId, ...options });
+    const reader = { ...board, sessionId: callerId, ...(threadId && { threadId }) };
+    if (delivery === 'off') await this.boardStore.removeSubscription(reader);
+    else await this.boardStore.upsertSubscription({ ...reader, delivery });
+    return { delivery };
   }
 
-  async unsubscribeChannel(callerId: string, channel: string, threadId?: string): Promise<boolean> {
-    const caller = await this.identity.resolveRequired(callerId, 'Caller');
-    const board = await this.writableBoard(caller, requireChannel(channel), 'subscribe');
-    return this.boardStore.removeSubscription({ ...board, sessionId: caller.sessionId, ...(threadId ? { threadId } : {}) });
-  }
-
-  async listChannels(callerId: string): Promise<ChannelRecord[]> {
-    const caller = await this.identity.resolveRequired(callerId, 'Caller');
+  private async listChannels(caller: SessionIdentity): Promise<ListedChannel[]> {
     const includeTopics = canUseTopics(caller, this.policyConfig);
     const { workstreamId } = caller;
     const workstreams = workstreamId && authorize(caller, 'read', { kind: 'ws', workstreamId }, this.policyConfig).allowed
       ? [workstreamId] : [];
-    return this.boardStore.list(workstreams, includeTopics);
+    if (!workstreams.length && !includeTopics) throw new Error('No board access for this session.');
+    return (await this.boardStore.index(workstreams, includeTopics))
+      .map(({ channel: { id, topic }, spaceId }) => ({ channel: id, spaceId, ...(topic && { topic }) }));
   }
 }

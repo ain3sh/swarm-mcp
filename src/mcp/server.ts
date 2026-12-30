@@ -15,7 +15,7 @@ import { registerBoardTools } from './tools/boards.js';
 import { registerDiscoverTool } from './tools/discover.js';
 import { registerReadSessionTool } from './tools/read-session.js';
 import { registerSearchSessionsTool } from './tools/search-sessions.js';
-import { boardGuidance, dmGuidance, registerSendMessageTool } from './tools/send-message.js';
+import { registerSendMessageTool } from './tools/send-message.js';
 
 export interface SwarmServerDependencies {
   config: SwarmConfig;
@@ -31,24 +31,6 @@ export interface SwarmRuntime {
   discovery: SwarmDiscoveryService;
   search: SwarmSearchService;
   transcripts: SwarmTranscriptService;
-}
-
-function buildServerInstructions(enableBoards: boolean): string {
-  const core = [
-    'Factory Cloud swarm coordination and session-intelligence server.',
-    '- Use `discover` to see live peer sessions/workstreams, previews, PR links, and `canMessage` flags right now.',
-    `- ${dmGuidance}`,
-    '- DM replies arrive later as `[swarm ...]` turns, never inline. If a reply is needed, use `send_message`: plain assistant text stays in your own transcript.',
-    '- Use `search_sessions` for Factory Cloud multi-term / "phrase" / OR search and structured facets (`kind`, `status`, `workstream_id`, `has_pr`, `model`, `since`/`until`), including archived sessions by default and returning `canMessage` + `messageId` anchors (prefer over native regex `SearchSessions` when filtering by workstream, PR, kind, or status).',
-    '- Use `read_session` for Factory Cloud transcripts with `around_message_id` jump, `cursor` paging, `role` filter, `include_tool_inputs`, and lineage/artifact metadata. All session ID inputs accept either a UUID or a Factory session URL.',
-  ];
-  if (enableBoards) {
-    core.push(
-      `- ${boardGuidance}`,
-      '- Use `subscribe_channel` (`passive` or `wake`), `read_messages` (filter by kind or replay with a cursor), `label_message` (annotate without waking), `list_channels`, `inspect_channel` (preview without marking read), and `unsubscribe_channel`.'
-    );
-  }
-  return core.join('\n');
 }
 
 export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntime {
@@ -71,12 +53,13 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
       capabilities: {
         tools: {},
       },
-      instructions: buildServerInstructions(config.enableBoards),
+      instructions: 'Check discover or session history before waking a peer. DMs cost a turn. Replies arrive later; use send_message to reply. Plain text stays here.' +
+        (config.enableBoards ? ' Channels: ws:<workstreamId> or ch:<slug>. thread_id is the root post ID. Pages default to 10 records.' : ''),
     }
   );
 
   registerDiscoverTool(server, discovery, config.enableBoards);
-  registerSendMessageTool(server, messaging, config.enableBoards);
+  registerSendMessageTool(server, messaging);
   registerSearchSessionsTool(server, search);
   registerReadSessionTool(server, transcripts);
 
