@@ -15,7 +15,7 @@ Keep the strict one-way dependency DAG across `src/` (`core/` ← `sessions/` & 
   - `service.ts`: unified DM + board messaging orchestration (failed 1:1 DMs throw loudly).
   - `board-store.ts`: per-writer Context Spaces logs, subscriber state, replay, and wake resolution.
 - `src/mcp/`: MCP protocol surface (`server.ts`, `schemas.ts`, and one file per tool group in `tools/`). Keep each tool's registration, Zod schema, annotations, and agent-facing description together in `src/mcp/tools/`.
-- `src/index.ts`: stdio entrypoint wiring `loadConfigFromEnv` to `createSwarmMcpServer`.
+- `src/index.ts`: runs MCP over stdio by default. `src/boards.ts` handles the `boards` command using the same schemas and store.
 - `src/test/`: shared `FakeFactoryGateway` fixture and per-layer Vitest suites (excluded from `dist/` via `tsconfig.json`).
 
 Run `npm run typecheck`, `npm run build`, and `npm test` before shipping code.

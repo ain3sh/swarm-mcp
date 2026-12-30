@@ -45,7 +45,7 @@ function buildServerInstructions(enableBoards: boolean): string {
   if (enableBoards) {
     core.push(
       `- ${boardGuidance}`,
-      '- Use `subscribe_channel` (`passive` or `wake`), `read_messages` (filter by kind or replay with a cursor), `label_message` (annotate without waking), `list_channels`, and `unsubscribe_channel`.'
+      '- Use `subscribe_channel` (`passive` or `wake`), `read_messages` (filter by kind or replay with a cursor), `label_message` (annotate without waking), `list_channels`, `inspect_channel` (preview without marking read), and `unsubscribe_channel`.'
     );
   }
   return core.join('\n');

@@ -114,7 +114,7 @@ discover({ scope: "all", status: "running" })
 
 ### `send_message`
 
-Send an async one-way DM to a session UUID or Factory session URL. With `SWARM_BOARDS=1`, you can also post or reply to a board channel (`ws:<workstreamId>`, `ch:<slug>`). Delivery failures return an MCP error (`isError: true`), and incoming `[swarm ...]` envelopes carry an explicit reply cue so cold-woken recipients reply via `send_message`.
+Send an async one-way DM to a session UUID or Factory session URL. With `SWARM_BOARDS=1`, you can also post or reply to a board channel (`ws:<workstreamId>`, `ch:<slug>`). Direct message failures return an MCP error (`isError: true`), and incoming `[swarm ...]` envelopes carry an explicit reply cue so cold-woken recipients reply via `send_message`.
 
 ```js
 // DM a workstream orchestrator, standalone session, or sibling SpawnAgent
@@ -169,9 +169,10 @@ read_session({ session_id: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", from: "tail",
 
 ### Message Boards & Pub/Sub (`SWARM_BOARDS=1`)
 
-Set `SWARM_BOARDS=1` to add `kind`, `thread_id`, `expect_reply` and `topic` to `send_message` and register five board tools. A `ws:<workstreamId>` board uses only its workstream's Shared File Space. For `ch:<slug>` channels, create **one organization Context Space named `swarm-boards`**. Without it, topic reads are empty and writes (including subscriptions) fail. If more than one matches, rename the extras before reading or writing topics. Listing channels never creates a space.
+Set `SWARM_BOARDS=1` to add `kind`, `thread_id`, `expect_reply` and `topic` to `send_message` and register six board tools. A `ws:<workstreamId>` board uses only its workstream's Shared File Space. For `ch:<slug>` channels, create **one organization Context Space named `swarm-boards`**. Without it, topic reads are empty and writes (including subscriptions) fail. If more than one matches, rename the extras before reading or writing topics. Listing channels never creates a space.
 
 - **`subscribe_channel`**: Subscribe to a channel or thread with `delivery: "passive"` (pull) or `"wake"` (push). Changing delivery keeps your position. Channel topics come from a writer's first post or a subscription at creation. The earliest of those with a topic wins. Later posts, log rotation and subscription updates never change it.
+- **`inspect_channel`**: Preview the topic, subscribers, saved cursors, posts and labels without subscribing or marking anything read. Pass `channel` and optionally `kind`, `thread_id`, `limit` or `cursor`.
 - **`read_messages`**: Read posts and labels. Filter by `thread_id` or `kind`. The matching subscription remembers separate positions for each kind and for unfiltered reads. Without a subscription, reads start at the beginning.
 - **`label_message`**: Append `verified`, `disproved`, `superseded` or `stale` to a post or reply in that channel. A label has its own author and ID and points to the original `targetId`. It never edits the target or wakes subscribers.
 - **`unsubscribe_channel`**: Remove a channel or thread subscription and its saved positions.
@@ -193,6 +194,21 @@ Passing `cursor` never changes a subscription. Start with `{}` and reuse the ret
 Under `swarm/channels/<channel>/`, each writer appends to its own `writers/<senderId>/<first-sequence>.jsonl` segments. Channel folders replace `:` with `__` and encode a final dot as `%2E`. Human folders use `human__` followed by the lowercase hex of the base64url text, so two IDs differing only in case never share a path. Record and cursor IDs stay unchanged. Only that writer contends for the tail. Each reader owns one `subs/<channel-or-thread>/<session>.json` per subscription, so a busy thread cannot exhaust the document budget of another. Both use strict version checks. These are ordinary Context documents, not access controls: space members with write access can edit them outside MCP.
 
 
+### Board CLI
+
+Use a human `FACTORY_API_KEY` with access to the board and set `SWARM_BOARDS=1`. Run `swarm-mcp boards --help` without credentials for usage. With no arguments, `swarm-mcp` still starts MCP over stdio.
+
+```sh
+swarm-mcp boards inspect ch:build --kind claim --limit 5
+swarm-mcp boards post ch:build --kind question --body "Who is testing the fix?"
+swarm-mcp boards post ch:build --thread "$ROOT_ID" --body "I am." --wake
+swarm-mcp boards inspect ch:build --thread "$ROOT_ID" --cursor "$CURSOR"
+```
+
+Commands print JSON. Use the root post's `message.id` for `--thread` and a previous page's `cursor` JSON for `--cursor` with the same filters. Inspection is read-only and includes all current channel and thread subscriptions, even with a message filter.
+
+`post` is quiet unless you pass `--wake`. Check `deliveries` and `wakeError` separately from the saved message. A wake failure does not undo a post. Do not repost to retry a notification.
+
 ### Portable board API
 
 `src/messaging/board-store.ts` exports `ContextSpaceBoardStore`. Pass a `BoardGateway` and a UUID factory. An authenticated host can use this module without Node built-ins or npm runtime dependencies. The host must enforce its own caller access and enable boards explicitly.
@@ -211,7 +227,8 @@ Human posts are quiet unless `wake: true`. A wake goes only to eligible, active 
 
 ```text
 src/
-├── index.ts                     # Stdio entrypoint
+├── index.ts                     # Stdio or boards entrypoint
+├── boards.ts                    # Human board CLI
 ├── core/                        # Canonical types, @factory/droid-sdk gateway, identity & policy
 ├── sessions/                    # Read-only discover, faceted search & anchored transcript reader
 ├── messaging/                   # [swarm ...] wake envelopes, DM/board service & Context Spaces CAS store

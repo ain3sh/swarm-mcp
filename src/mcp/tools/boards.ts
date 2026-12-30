@@ -1,7 +1,8 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
-import { formatIsoTimestamp, LABELS, RECORD_KINDS } from '../../core/types.js';
+import type { ContextSpaceBoardStore } from '../../messaging/board-store.js';
+import { formatIsoTimestamp, LABELS, RECORD_KINDS, type ChannelRecord, type Subscription } from '../../core/types.js';
 import type { SwarmMessagingService } from '../../messaging/service.js';
 import {
   boardCursor,
@@ -12,34 +13,89 @@ import {
   subscriptionSchema,
 } from '../schemas.js';
 
+export const inspectInput = z.object({
+  channel: z.string().trim().min(1).describe('Board channel ID: `ws:<workstreamId>` or `ch:<slug>`.'),
+  thread_id: z.string().trim().uuid().optional().describe('Filter to a specific thread root ID.'),
+  kind: z.enum(RECORD_KINDS).optional().describe('Filter posts and labels by record kind.'),
+  cursor: boardCursor.optional().describe('Start with {} or pass the cursor returned for the same channel, thread and kind.'),
+  limit: z.number().int().min(1).max(100).optional().describe('Max messages to return (default 30).'),
+}).strict();
+
+const channelSchema = z.object({
+  id: z.string(),
+  topic: z.string().optional(),
+  createdBy: z.string(),
+  createdAt: z.string(),
+});
+
+const pageSchema = z.object({
+  channelId: z.string(),
+  messages: z.array(boardRecord),
+  cursor: boardCursor,
+});
+
+export function pageOptions({ thread_id, cursor, kind, limit }: Omit<z.infer<typeof inspectInput>, 'channel'>) {
+  return {
+    ...(thread_id && { threadId: thread_id }),
+    ...(cursor && { cursor }),
+    ...(kind && { kind }),
+    ...(limit !== undefined && { limit }),
+  };
+}
+
+const formatChannel = (c: ChannelRecord) => ({ ...c, createdAt: formatIsoTimestamp(c.createdAt) });
+const formatSubscription = (s: Subscription) => ({ ...s, updatedAt: formatIsoTimestamp(s.updatedAt) });
+
+export function formatInspection(view: Awaited<ReturnType<ContextSpaceBoardStore['inspect']>>) {
+  const { channel, subscribers, ...page } = view;
+  return {
+    ...page,
+    ...(channel && { channel: formatChannel(channel) }),
+    subscribers: subscribers.map(formatSubscription),
+  };
+}
+
 export function registerBoardTools(
   server: McpServer,
   messaging: SwarmMessagingService
 ): void {
+  server.registerTool(
+    'inspect_channel',
+    {
+      title: 'Inspect Board Channel',
+      description: 'Show the topic, subscribers, saved cursors and a page of posts and labels. Never subscribe or mark messages read.',
+      inputSchema: inspectInput,
+      outputSchema: pageSchema.extend({
+        channel: channelSchema.optional(),
+        subscribers: z.array(subscriptionSchema),
+      }),
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+    },
+    async (args, extra) => {
+      try {
+        const view = await messaging.inspectChannel(extractCallerSessionId(extra), {
+          channel: args.channel,
+          ...pageOptions(args),
+        });
+        return structuredResult(formatInspection(view));
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
   server.registerTool(
     'read_messages',
     {
       title: 'Read Board Messages',
       description:
         'Read board posts and labels from a channel or thread. Without an explicit cursor, advance the matching subscription if present.',
-      inputSchema: z
-        .object({
-          target: z
-            .string()
-            .trim()
-            .min(1)
-            .describe('Board channel ID: `ws:<workstreamId>` or `ch:<slug>`.'),
-          thread_id: z.string().trim().uuid().optional().describe('Filter to a specific thread root ID.'),
-          kind: z.enum(RECORD_KINDS).optional().describe('Read just this record kind, with its own subscription cursor.'),
-          cursor: boardCursor.optional().describe('Replay without moving your subscription. Start with {} or pass the cursor returned for the same channel, thread and kind.'),
-          limit: z.number().int().min(1).max(100).optional().describe('Max messages to return (default 30).'),
-        })
-        .strict(),
-      outputSchema: z.object({
-        channelId: z.string(),
-        messages: z.array(boardRecord),
-        cursor: boardCursor,
+      inputSchema: inspectInput.omit({ channel: true }).extend({
+        target: inspectInput.shape.channel,
+        kind: inspectInput.shape.kind.describe('Read just this record kind, with its own subscription cursor.'),
+        cursor: inspectInput.shape.cursor.describe('Replay without moving your subscription. Start with {} or pass the cursor returned for the same channel, thread and kind.'),
       }),
+      outputSchema: pageSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
     async (args, extra) => {
@@ -48,10 +104,7 @@ export function registerBoardTools(
         const result = await messaging.readMessages({
           callerId,
           target: args.target,
-          ...(args.thread_id !== undefined ? { threadId: args.thread_id } : {}),
-          ...(args.cursor && { cursor: args.cursor }),
-          ...(args.kind && { kind: args.kind }),
-          ...(args.limit !== undefined ? { limit: args.limit } : {}),
+          ...pageOptions(args),
         });
         return structuredResult(result);
       } catch (err) {
@@ -111,10 +164,7 @@ export function registerBoardTools(
           delivery: args.delivery,
           ...(args.topic !== undefined ? { topic: args.topic } : {}),
         });
-        return structuredResult({
-          ...result,
-          updatedAt: formatIsoTimestamp(result.updatedAt),
-        });
+        return structuredResult(formatSubscription(result));
       } catch (err) {
         return errorResult(err);
       }
@@ -153,14 +203,7 @@ export function registerBoardTools(
       description: 'List message board channels (`ws:*` and `ch:*`) accessible to your session.',
       inputSchema: z.object({}).strict(),
       outputSchema: z.object({
-        channels: z.array(
-          z.object({
-            id: z.string(),
-            topic: z.string().optional(),
-            createdBy: z.string(),
-            createdAt: z.string(),
-          })
-        ),
+        channels: z.array(channelSchema),
       }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
@@ -169,10 +212,7 @@ export function registerBoardTools(
         const callerId = extractCallerSessionId(extra as { _meta?: Record<string, unknown> });
         const channels = await messaging.listChannels(callerId);
         return structuredResult({
-          channels: channels.map((c) => ({
-            ...c,
-            createdAt: formatIsoTimestamp(c.createdAt),
-          })),
+          channels: channels.map(formatChannel),
         });
       } catch (err) {
         return errorResult(err);

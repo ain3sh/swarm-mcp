@@ -22,7 +22,7 @@ import {
   type SwarmPolicyConfig,
 } from '../core/types.js';
 import { prepareAttachments } from './attachments.js';
-import { requireChannel, type ContextSpaceBoardStore } from './board-store.js';
+import { requireChannel, type BoardPage, type ContextSpaceBoardStore } from './board-store.js';
 import type { DeliverySink } from './envelope.js';
 
 export interface SendMessageInput {
@@ -155,6 +155,12 @@ export class SwarmMessagingService {
       localSeq: stored.localSeq,
       ...await this.boardStore.dispatch(board, channel, stored, caller, subscribe),
     };
+  }
+
+  async inspectChannel(callerId: string, input: BoardPage) {
+    const caller = await this.identity.resolveRequired(callerId, 'Caller');
+    this.authorizeBoard(caller, requireChannel(input.channel), 'read');
+    return this.boardStore.inspect(input);
   }
 
   async readMessages({ callerId, target, ...options }: ReadMessagesInput) {
