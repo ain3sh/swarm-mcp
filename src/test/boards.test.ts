@@ -7,10 +7,12 @@ import { buildStandardFixture, IDS } from './fixture.js';
 it('gates board commands, posts as the authenticated human and pages a thread without subscribing', async () => {
   const gw = buildStandardFixture();
   const channel = workstreamChannelId(IDS.wsA);
-  const env = { FACTORY_API_KEY: 'test', SWARM_BOARDS: '1' };
+  const env = { FACTORY_API_KEY: 'test' };
   const run = (...args: string[]) => runBoards(args, env, gw);
   const post = ['post', channel, '--body', 'Status?'];
-  await expect(runBoards(post, { ...env, SWARM_BOARDS: '0' }, gw)).rejects.toThrow(/disabled/);
+  for (const off of ['0', 'false', 'off']) {
+    await expect(runBoards(post, { ...env, SWARM_BOARDS: off }, gw)).rejects.toThrow(/disabled/);
+  }
   await expect(run(...post, '--sender', IDS.wsA)).rejects.toThrow();
   await expect(run(...post, '--kind', 'label')).rejects.toThrow();
   await expect(run('inspect', channel, '--wake')).rejects.toThrow();

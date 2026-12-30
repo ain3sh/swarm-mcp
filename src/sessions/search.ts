@@ -265,7 +265,7 @@ export class SwarmSearchService {
   constructor(
     private readonly gateway: FactoryGateway,
     private readonly identity: IdentityResolver,
-    private readonly policyConfig: SwarmPolicyConfig = { enableBoards: false }
+    private readonly policyConfig: SwarmPolicyConfig
   ) {}
 
   private async hydrateSessions(

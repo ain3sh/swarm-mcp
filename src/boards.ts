@@ -4,7 +4,7 @@ import { parseArgs } from 'node:util';
 import { z } from 'zod';
 
 import { SdkFactoryGateway, type FactoryGateway } from './core/gateway.js';
-import { loadConfigFromEnv, POST_KINDS } from './core/types.js';
+import { BOARDS_DISABLED, loadConfigFromEnv, POST_KINDS } from './core/types.js';
 import { formatInspection, inspectInput, pageOptions } from './mcp/tools/boards.js';
 import { ContextSpaceBoardStore } from './messaging/board-store.js';
 
@@ -12,7 +12,7 @@ const help = `Usage:
   swarm-mcp boards inspect CHANNEL [--thread ID] [--kind KIND] [--limit 1..100] [--cursor JSON]
   swarm-mcp boards post CHANNEL --body TEXT [--thread ID] [--kind KIND] [--topic TEXT] [--wake]
 
-Use a human FACTORY_API_KEY and SWARM_BOARDS=1. CHANNEL is ws:<workstreamId> or ch:<slug>.
+Use a human FACTORY_API_KEY. CHANNEL is ws:<workstreamId> or ch:<slug>.
 Post kinds: ${POST_KINDS.join(', ')}. Inspect also accepts label.
 Inspect returns JSON without moving read cursors. Reuse the cursor with the same filters.
 Posts are quiet by default. --wake notifies eligible wake subscribers.`;
@@ -40,7 +40,7 @@ export async function runBoards(args: string[], env: NodeJS.ProcessEnv, gateway?
   if (command !== 'inspect' && command !== 'post') throw new Error(help);
 
   const config = loadConfigFromEnv(env);
-  if (!config.enableBoards) throw new Error('Boards are disabled. Set SWARM_BOARDS=1 to enable them.');
+  if (!config.enableBoards) throw new Error(BOARDS_DISABLED);
   const store = new ContextSpaceBoardStore(gateway ?? new SdkFactoryGateway(config), randomUUID);
   const common = { args: rest, allowPositionals: true } as const;
   const filters = { thread: text, kind: text };

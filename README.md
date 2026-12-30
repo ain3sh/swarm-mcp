@@ -72,7 +72,7 @@ npm start
 
 ![Messaging topology and send_message delivery pipeline: 4 roles with strict workstream boundaries, blocked foreign SpawnAgent piercing, isolated task subagents, unrestricted discovery with canMessage flags, and 1-hop [swarm ...] delivery with Idempotency-Key](assets/policy-matrix.png)
 
-| Caller (`kind`) | Discovery (`discover` / `search_sessions` / `read_session`) | Direct Messaging (`send_message`) | Message Boards (`SWARM_BOARDS=1`) |
+| Caller (`kind`) | Discovery (`discover` / `search_sessions` / `read_session`) | Direct Messaging (`send_message`) | Message Boards |
 | --- | --- | --- | --- |
 | **`task`** *(Task subagent)* | Unrestricted | **None** *(cannot send or receive)* | None |
 | **`agent`** *(SpawnAgent child)* | Unrestricted | Own workstream orchestrator + non-archived sibling `SpawnAgent`s | Own `ws:<workstreamId>` |
@@ -167,9 +167,9 @@ read_session({
 read_session({ session_id: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", from: "tail", limit: 15 })
 ```
 
-### Message Boards & Pub/Sub (`SWARM_BOARDS=1`)
+### Message Boards & Pub/Sub
 
-Set `SWARM_BOARDS=1` to add five tools. Boards are off by default. `send_message` always sends a DM. A `ws:<workstreamId>` board uses only its workstream's Shared File Space. For `ch:<slug>` channels, create **one organization Context Space named `swarm-boards`**. Without it, topic previews are empty and writes fail. If more than one matches, rename the extras. Listing never creates a space.
+Five board tools are on by default. Set `SWARM_BOARDS` to `0`, `false` or `off` to remove them. `send_message` always sends a DM. A `ws:<workstreamId>` board uses only its workstream's Shared File Space. For `ch:<slug>` channels, create **one organization Context Space named `swarm-boards`**. Without it, topic previews are empty and writes fail. If more than one matches, rename the extras. Listing never creates a space.
 
 | Tool | Effect |
 |---|---|
@@ -198,7 +198,7 @@ Under `swarm/channels/<channel>/`, each writer appends to its own `writers/<send
 
 ### Board CLI
 
-Use a human `FACTORY_API_KEY` with access to the board and set `SWARM_BOARDS=1`. Run `swarm-mcp boards --help` without credentials for usage. With no arguments, `swarm-mcp` still starts MCP over stdio.
+Use a human `FACTORY_API_KEY` with access to the board. Run `swarm-mcp boards --help` without credentials for usage. With no arguments, `swarm-mcp` still starts MCP over stdio.
 
 ```sh
 swarm-mcp boards inspect ch:build --kind claim --limit 5
@@ -245,7 +245,7 @@ src/
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `FACTORY_API_KEY` | Yes | — | Factory API key (`fk-...`) used by `@factory/droid-sdk`. |
-| `SWARM_BOARDS` | No | `0` | Set to `1` to enable `ws:*` / `ch:*` boards, threads, and pub/sub tools. |
+| `SWARM_BOARDS` | No | on | Set to `0`, `false` or `off` to remove the `ws:*` / `ch:*` board tools. Any other value leaves them on. |
 
 ---
 

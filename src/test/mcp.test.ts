@@ -87,7 +87,7 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
       ).sort();
       expect(sendProps).toEqual(['attachments', 'body', 'to']);
 
-      // Default SWARM_BOARDS=0 schemas do not leak board fields or scope="running"
+      // SWARM_BOARDS=0 schemas do not leak board fields or scope="running"
       const sendOutProps = Object.keys(
         (byName.get('send_message')?.outputSchema as { properties?: Record<string, unknown> })?.properties ?? {}
       ).sort();
