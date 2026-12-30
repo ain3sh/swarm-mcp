@@ -550,8 +550,10 @@ export class ContextSpaceBoardStore {
     const read = async (spaceId: string | undefined, prefix: string) =>
       spaceId ? (await this.channels(spaceId, prefix)).map(channel => ({ channel, spaceId })) : [];
     const results = await Promise.all([
-      ...workstreamIds.map(async id =>
-        read(await this.workstreamSpace(id), pathFor(requireChannel(workstreamChannelId(id)).id))),
+      ...workstreamIds.map(async id => {
+        const channel = requireChannel(workstreamChannelId(id));
+        return read(await this.workstreamSpace(id), pathFor(channel.id));
+      }),
       includeTopics ? this.topicSpace().then(org => read(org, CHANNEL_PREFIX)) : [],
     ]);
     return results.flat().sort((a, b) =>

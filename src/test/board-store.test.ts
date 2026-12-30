@@ -206,7 +206,16 @@ describe('ContextSpaceBoardStore', () => {
     expect(spaces).toHaveBeenCalledTimes(1);
     release();
     expect((await listing).map(channel => channel.id)).toEqual([topic, board.channelId]);
-  });});
+  });
+
+  it('rejects a malformed workstream ID before any session lookup', async () => {
+    const gw = new FakeFactoryGateway();
+    const store = new ContextSpaceBoardStore(gw, randomUUID);
+    const lookups = vi.spyOn(gw, 'getSession');
+    await expect(store.index(['bad-id'], false)).rejects.toThrow('Invalid target "ws:bad-id"');
+    expect(lookups).not.toHaveBeenCalled();
+  });
+});
 
 describe('resolveEffectiveSubscribers', () => {
   it('applies wake > passive precedence across channel + thread subs and excludes sender', () => {
