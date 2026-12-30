@@ -11,6 +11,12 @@ import {
   structuredResult,
 } from '../schemas.js';
 
+export const dmGuidance =
+  'Before a DM, check `discover`, `read_session`, or GitHub first. Use `send_message` to DM a peer only when they need to change course or answer a question those sources cannot. Skip status checks and push or merge FYIs. A DM costs the peer a turn: it queues if they are running and wakes them if idle.';
+
+export const boardGuidance =
+  'On boards (`ws:<workstreamId>` or `ch:<slug>`), use `send_message` to share dead-end hypotheses, traces, and cross-file findings for teammates to read at turn boundaries. Posts notify `wake` subscribers without waking passive readers.';
+
 const messageFields = {
   body: z.string().min(1).max(32_000).describe('Message body.'),
   attachments: z
@@ -25,13 +31,19 @@ export function registerSendMessageTool(
   messaging: SwarmMessagingService,
   enableBoards: boolean
 ): void {
+  const description = [
+    dmGuidance,
+    'Send a DM to a session UUID or Factory session URL. DM replies arrive later as `[swarm ...]` turns, never inline.',
+    ...(enableBoards ? [boardGuidance] : []),
+    'SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message owned workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents). Task subagents cannot send messages.',
+  ].join(' ');
+
   if (enableBoards) {
     server.registerTool(
       'send_message',
       {
         title: 'Send Swarm Message',
-        description:
-          'Send an async one-way direct message to a session UUID/URL or post to a board channel (`ws:<workstreamId>` or `ch:<slug>`). Queues if the recipient is running, wakes if idle; replies arrive later as `[swarm ...]` turns, never inline. SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message owned workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents). Task subagents cannot send messages.',
+        description,
         inputSchema: z
           .object({
             to: z
@@ -49,7 +61,7 @@ export function registerSendMessageTool(
             expect_reply: z
               .boolean()
               .optional()
-              .describe('Board channels only: default true (auto-subscribes you to thread replies).'),
+              .describe('Board posts only: default false. Omit for a passive thread cursor, set true to wake on replies, or set false to skip subscribing. Thread replies always subscribe you to follow-ups.'),
             topic: z
               .string()
               .trim()
@@ -98,8 +110,7 @@ export function registerSendMessageTool(
     'send_message',
     {
       title: 'Send Swarm Message',
-      description:
-        'Send an async one-way direct message to a session UUID or Factory session URL. Queues if the recipient is running, wakes if idle; replies arrive later as `[swarm ...]` turns, never inline. SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message owned workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents). Task subagents cannot send messages.',
+      description,
       inputSchema: z
         .object({
           to: z

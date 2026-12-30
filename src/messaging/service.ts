@@ -162,7 +162,6 @@ export class SwarmMessagingService {
       throw new Error('Board channels do not support attachments. Send a direct message instead.');
     }
 
-    const expectReply = input.expectReply ?? true;
     const spaceIdHint = await this.resolveSpaceHintForChannel(parsed.id, caller);
     const stored: BoardMessage = await this.boardStore.appendMessage({
       channelId: parsed.id,
@@ -170,21 +169,20 @@ export class SwarmMessagingService {
       senderLabel: senderLabelFor(caller),
       body: input.body,
       ...(input.threadId ? { threadId: input.threadId } : {}),
-      expectReply,
+      expectReply: input.expectReply ?? false,
       ...(input.topic ? { topic: input.topic } : {}),
       ...(spaceIdHint ? { spaceIdHint } : {}),
     });
 
-    // Replying to a thread (or starting one with expectReply) auto-subscribes the
-    // author to that thread with `wake` so follow-ups reach participants without
-    // waking passive readers of the parent channel.
     const effectiveThreadId = stored.threadId ?? stored.id;
-    if (stored.threadId || expectReply) {
+    const wake = stored.threadId !== undefined || stored.expectReply;
+    // A passive subscription keeps the author's read cursor. Explicit false opts out entirely.
+    if (wake || input.expectReply === undefined) {
       await this.boardStore.upsertSubscription({
         channelId: parsed.id,
         threadId: effectiveThreadId,
         sessionId: caller.sessionId,
-        delivery: 'wake',
+        delivery: wake ? 'wake' : 'passive',
         ...(spaceIdHint ? { spaceIdHint } : {}),
       });
     }

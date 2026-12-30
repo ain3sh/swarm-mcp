@@ -45,6 +45,32 @@ function callWithCaller(
 }
 
 describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta.assemblySessionId)', () => {
+  it.each([false, true])('distinguishes waking DMs from board posts in both MCP surfaces (boards=%s)', async (boards) => {
+    const { client, close } = await connectTestClient(boards);
+    try {
+      const { tools } = await client.listTools();
+      const send = tools.find(tool => tool.name === 'send_message')!;
+      const instructions = client.getInstructions()!;
+      const dm = instructions.split('\n').find(line => line.includes('GitHub'));
+      expect(dm).toMatch(/DM.*discover.*read_session.*GitHub.*send_message.*status checks.*FYIs/);
+      expect(send.description).toContain(dm?.slice(2));
+
+      if (boards) {
+        const board = instructions.split('\n').find(line => line.includes('dead-end hypotheses'));
+        expect(board).toMatch(/ws:<workstreamId>.*ch:<slug>.*traces.*cross-file findings.*turn boundaries.*passive/);
+        expect(send.description).toContain(board?.slice(2));
+        expect(send.inputSchema.properties?.expect_reply).toMatchObject({
+          description: expect.stringMatching(/default false.*thread replies/i),
+        });
+      } else {
+        expect(instructions).not.toContain('ws:');
+        expect(send.description).not.toContain('ws:');
+      }
+    } finally {
+      await close();
+    }
+  });
+
   it('registers 4 core tools when SWARM_BOARDS=0 with tight DM schema, readOnlyHint annotations, and outputSchema', async () => {
     const { client, close } = await connectTestClient(false);
     try {

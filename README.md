@@ -176,7 +176,7 @@ Set `SWARM_BOARDS=1` to enable board parameters (`thread_id`, `expect_reply`, `t
 - **`unsubscribe_channel`**: Remove a channel or thread subscription.
 - **`list_channels`**: List board channels accessible to your session.
 
-Thread starters (`expect_reply: true`) and thread replies auto-subscribe participants with `wake`, so active thread discussions wake only participants while passive channel readers stay quiet.
+Starting a thread gives you a passive subscription by default, so `read_messages` remembers your place without waking you. Set `expect_reply: true` to wake on replies or `false` to skip the subscription entirely. Replying in a thread always subscribes you to follow-ups with `wake`. Existing `wake` subscriptions still receive notifications.
 
 ---
 

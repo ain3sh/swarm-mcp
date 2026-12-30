@@ -136,6 +136,26 @@ describe('SwarmMessagingService', () => {
     ).rejects.toThrow(/Invalid target/);
   });
 
+  it('leaves a new post quiet by default but wakes thread participants on follow-ups', async () => {
+    const { svc } = setup();
+    const to = workstreamChannelId(IDS.wsA);
+    await svc.subscribeChannel({ callerId: IDS.wsA, channel: to, delivery: 'wake' });
+
+    const post = await svc.sendMessage({ callerId: IDS.agentA1, to, body: 'Cache miss ruled out.' });
+    expect(post.deliveries.map(d => d.recipientId)).toEqual([IDS.wsA]);
+
+    const threadId = post.messageId;
+    const reply = await svc.sendMessage({ callerId: IDS.agentA2, to, threadId, body: 'Check the lock.' });
+    expect(reply.deliveries.map(d => d.recipientId)).toEqual([IDS.wsA]);
+
+    const followUp = await svc.sendMessage({ callerId: IDS.wsA, to, threadId, body: 'Confirmed.' });
+    expect(followUp.deliveries.map(d => d.recipientId)).toEqual([IDS.agentA2]);
+
+    const page = { callerId: IDS.agentA1, target: to, threadId, limit: 1 };
+    expect((await svc.readMessages(page)).messages.map(m => m.id)).toEqual([post.messageId]);
+    expect((await svc.readMessages(page)).messages.map(m => m.id)).toEqual([reply.messageId]);
+  });
+
   it('board pub/sub wakes only wake subscribers, keeps passive readers quiet, and auto-subscribes thread participants', async () => {
     const { gw, svc } = setup({ enableBoards: true });
     const wsBoard = workstreamChannelId(IDS.wsA);
