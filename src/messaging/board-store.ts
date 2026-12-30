@@ -213,6 +213,27 @@ async function retryConflict<T>(operation: () => Promise<T>): Promise<T> {
   }
 }
 
+/** One call's view of a gateway: each document listing and document is read once and shared. */
+function readOnce(gateway: BoardGateway): BoardGateway {
+  const reads = new Map<string, Promise<unknown>>();
+  const once = <T>(key: unknown[], read: () => Promise<T>) => {
+    const id = JSON.stringify(key);
+    const shared = (reads.get(id) ?? read()) as Promise<T>;
+    reads.set(id, shared);
+    return shared;
+  };
+  return {
+    getWhoami: () => gateway.getWhoami(),
+    getSession: id => gateway.getSession(id),
+    postMessage: (...args) => gateway.postMessage(...args),
+    listContextSpaces: () => gateway.listContextSpaces(),
+    createContextDocument: (...args) => gateway.createContextDocument(...args),
+    updateContextDocument: (...args) => gateway.updateContextDocument(...args),
+    listContextDocuments: (...args) => once(['list', ...args], () => gateway.listContextDocuments(...args)),
+    getContextDocumentByPath: (...args) => once(['get', ...args], () => gateway.getContextDocumentByPath(...args)),
+  };
+}
+
 export class ContextSpaceBoardStore {
   constructor(private readonly gateway: BoardGateway, private readonly idFactory: () => string) {}
 
@@ -297,10 +318,12 @@ export class ContextSpaceBoardStore {
     const board = await this.resolve(channel);
     const cursor = input.cursor ?? {};
     if (!board) return { channelId: channel.id, channel: undefined, messages: [], cursor, subscribers: [] };
+    // The page, the subscribers and the channel record overlap in what they read.
+    const view = new ContextSpaceBoardStore(readOnce(this.gateway), this.idFactory);
     const [page, subscribers, channels] = await Promise.all([
-      this.page(board, input, cursor),
-      this.subscribers(board, `${pathFor(channel.id)}subs/`),
-      this.channels(board.spaceId, pathFor(channel.id)),
+      view.page(board, input, cursor),
+      view.subscribers(board, `${pathFor(channel.id)}subs/`),
+      view.channels(board.spaceId, pathFor(channel.id)),
     ]);
     return { channelId: channel.id, channel: channels[0], subscribers, ...page };
   }
@@ -524,15 +547,15 @@ export class ContextSpaceBoardStore {
 
   /** Every listed channel with the space it was read from, in `list` order. */
   async index(workstreamIds: string[] = [], includeTopics = true) {
-    const read = async (spaceId: string, prefix: string) =>
-      (await this.channels(spaceId, prefix)).map(channel => ({ channel, spaceId }));
-    const results = await Promise.all(workstreamIds.map(async id => {
-      const channel = requireChannel(workstreamChannelId(id));
-      const spaceId = await this.workstreamSpace(id);
-      return spaceId ? read(spaceId, pathFor(channel.id)) : [];
-    }));
-    const org = includeTopics && await this.topicSpace();
-    if (org) results.push(await read(org, CHANNEL_PREFIX));
+    const read = async (spaceId: string | undefined, prefix: string) =>
+      spaceId ? (await this.channels(spaceId, prefix)).map(channel => ({ channel, spaceId })) : [];
+    const results = await Promise.all([
+      ...workstreamIds.map(async id => {
+        const channel = requireChannel(workstreamChannelId(id));
+        return read(await this.workstreamSpace(id), pathFor(channel.id));
+      }),
+      includeTopics ? this.topicSpace().then(org => read(org, CHANNEL_PREFIX)) : [],
+    ]);
     return results.flat().sort((a, b) =>
       b.channel.createdAt - a.channel.createdAt || a.channel.id.localeCompare(b.channel.id)
     );
