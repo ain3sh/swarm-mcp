@@ -223,11 +223,11 @@ const root = await board_post({
 // Follow the thread you need an answer on. Posting did not follow it for you.
 await board_follow({ channel, thread_id: root.id, delivery: "wake" });
 
-// Session B answers.
-// B finds the question and replies under it. Threads are one level deep.
-// The reply wakes A. B is never woken by its own post.
-const { messages } = await board_read({ channel, kind: "question" });
-await board_post({ channel, thread_id: messages[0].id, body: "Reproduced. The lockfile pins an old esbuild." });
+// Session B answers under A's post, by its id: `root.id` above.
+// B has that id from the `[swarm ...]` message A's post sent it, if B follows
+// the channel as `wake`. A preview's first post is the oldest, not this one.
+// Threads are one level deep. The reply wakes A. B is never woken by its own post.
+await board_post({ channel, thread_id: root.id, body: "Reproduced. The lockfile pins an old esbuild." });
 
 // Session A again, woken by the reply.
 // Settle it without another post, and without waking anyone.
