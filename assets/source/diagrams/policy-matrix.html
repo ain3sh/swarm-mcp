@@ -1,0 +1,214 @@
+<!doctype html>
+<!-- Source of ../policy-matrix.png. Render: node render.mjs policy-matrix -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>swarm-mcp messaging policy</title>
+<link rel="stylesheet" href="diagram.css">
+<style>
+  .split { margin-top: 26px; display: grid; grid-template-columns: 492px 1px 311px; column-gap: 14px; }
+  .split > .rule { background: var(--line-soft); }
+  .split h2 + .path { margin-top: 7px; }
+
+  .topo { margin-top: 32px; }
+  .topo .title { font-size: 13.5px; font-weight: 600; fill: var(--text); }
+  .topo .kind { font-size: 11.5px; fill: var(--mute); }
+  .topo .ws { font-size: 12.5px; font-weight: 600; fill: var(--t3); }
+  .dm { fill: none; stroke: var(--green); stroke-width: 2; }
+  .board { fill: none; stroke: var(--orange); stroke-width: 1.5; stroke-dasharray: 5 4; }
+  .deny { fill: none; stroke: var(--red); stroke-width: 2; stroke-dasharray: 0.1 5; stroke-linecap: round; }
+  .zone { fill: var(--well); stroke: var(--line); }
+  .channel { fill: var(--orange-well); stroke: var(--orange); stroke-dasharray: 5 4; }
+  .node { fill: var(--chip); stroke: var(--dim); }
+  .node.lead { stroke: var(--orange-line); }
+  .node.agent { fill: var(--panel); stroke: var(--line-strong); }
+  .aside { fill: var(--inset); stroke: var(--line-strong); stroke-dasharray: 4 4; }
+  .wall { fill: var(--red-bg); stroke: var(--red-line); }
+  .stop-disc { fill: var(--red); stroke: var(--bg); stroke-width: 2; }
+  .stop-x { stroke: var(--text); stroke-width: 1.9; stroke-linecap: round; }
+  .ok-disc { fill: var(--green-bg); stroke: var(--green); }
+  .ok-tick { fill: none; stroke: var(--green-2); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+  .legend { margin-top: 38px; display: grid; grid-template-columns: 1fr 1fr; gap: 13px 18px; font-size: 12.5px; color: var(--t3); }
+  .legend div { display: flex; align-items: center; gap: 10px; }
+  .legend svg { flex: none; }
+  .legend code { color: var(--t2); }
+  .legend + p { margin-top: 22px; font-size: 12.5px; color: var(--mute); }
+
+  .steps { margin-top: 14px; }
+  .step { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 12px 14px 14px; }
+  .step.done { border-color: var(--green-line); }
+  .step h3 { display: flex; align-items: center; gap: 10px; }
+  .num { width: 22px; height: 22px; flex: none; border-radius: 50%; border: 1px solid var(--line-strong); font: 500 12px/1 "Geist Mono", monospace; color: var(--t2); display: grid; place-items: center; }
+  .step.done .num { border-color: var(--green); color: var(--green-2); }
+  .step .code { margin-top: 9px; font: 400 11.5px/1.55 "Geist Mono", monospace; color: var(--t2); white-space: pre-wrap; }
+  .step .body { margin-top: 8px; font-size: 12.5px; color: var(--t3); }
+  .step .chips { margin-top: 9px; gap: 5px; }
+  .step .chips .chip { font-size: 11px; padding: 5px 6px; }
+  .result { margin-top: 10px; border: 1px solid; border-radius: 8px; padding: 8px 11px 9px; font-size: 12.5px; color: var(--t2); }
+  .result b { display: block; font: 500 12px/1.5 "Geist Mono", monospace; }
+  .result.deny { background: var(--red-bg); border-color: var(--red-line); }
+  .result.deny b { color: var(--red-2); }
+  .result.ok { background: var(--green-bg); border-color: var(--green-line); }
+  .result.ok b { color: var(--green-2); }
+  .who { margin-top: 8px; display: grid; grid-template-columns: max-content 1fr; gap: 6px 9px; align-items: center; font-size: 12.5px; color: var(--t3); }
+  .who .chip { justify-self: start; }
+  .who code { grid-column: 1 / -1; font-size: 11.5px; color: var(--t2); }
+
+  .caption { margin-top: 24px; display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 12px 16px; font-size: 13px; color: var(--t3); }
+  .caption svg { flex: none; }
+  .caption code { color: var(--text); }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <marker id="ah-g" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path class="f-dim" d="M0.5,0.5 L7.5,4 L0.5,7.5 z"/></marker>
+  <symbol id="stop" viewBox="-10 -10 20 20"><circle class="stop-disc" r="9"/><path class="stop-x" d="M-3.4,-3.4 L3.4,3.4 M3.4,-3.4 L-3.4,3.4"/></symbol>
+</defs></svg>
+
+<main id="view">
+  <header>
+    <p class="eyebrow"><i></i>SWARM-MCP · MESSAGING POLICY</p>
+    <h1>Who can message whom, and how <code>send_message</code> delivers</h1>
+    <p class="sub">4 roles, strict workstream boundaries, unrestricted discovery, and one-hop delivery with sender attribution.</p>
+  </header>
+
+  <div class="split">
+    <section>
+      <h2>Role topology</h2>
+      <p class="path">src/core/policy.ts · authorize(caller, action, target)</p>
+
+      <!-- 492 wide. Workstream A spans x 0-232, B 260-492; the 27px gap between them carries the denied path. -->
+      <svg class="topo" width="492" height="694" viewBox="0 0 492 694" role="img" aria-label="Who can message whom">
+        <!-- workstream boundaries -->
+        <rect x="0.5" y="218.5" width="232" height="372" rx="14" class="zone"/>
+        <rect x="259.5" y="218.5" width="232" height="372" rx="14" class="zone"/>
+        <text class="ws" x="16" y="245" data-fit="8 118">Workstream A</text>
+        <text class="ws" x="476" y="245" text-anchor="end" data-fit="374 484">Workstream B</text>
+
+        <!-- board access -->
+        <path class="board" d="M246,36 V96 M156,21 H132 Q124,21 124,29 V272 M336,21 H360 Q368,21 368,29 V272"/>
+        <path class="board" d="M60,472 V528 M172,472 V528 M40,296 H17 Q9,296 9,304 V535 Q9,543 17,543 H20"/>
+        <path class="board" d="M376,472 V528 M452,296 H475 Q483,296 483,304 V535 Q483,543 475,543 H472"/>
+
+        <!-- direct messages allowed -->
+        <path class="dm" d="M192,120 H168 Q160,120 160,128 V272 M300,120 H324 Q332,120 332,128 V272"/>
+        <path class="dm" d="M192,287 H236 M256,287 H300"/>
+        <path class="dm" d="M60,320 V424 M172,320 V424 M102,448 H130 M376,320 V424"/>
+
+        <!-- denied: a plain session or a foreign orchestrator reaching Agent B1 -->
+        <path class="deny" d="M246,144 V440 Q246,448 254,448 H259 M192,306 H246"/>
+
+        <!-- topic channel -->
+        <rect x="156.5" y="6.5" width="179" height="29" rx="14.5" class="channel"/>
+        <text x="246" y="25.5" text-anchor="middle" font-size="12" data-fit="164 328"><tspan class="m f-orange-2" font-size="12.5">ch:build</tspan><tspan class="f-t3" dx="7">topic channel</tspan></text>
+
+        <!-- plain session -->
+        <rect x="192.5" y="96.5" width="107" height="47" rx="8" class="node"/>
+        <text class="title" x="246" y="117" text-anchor="middle">Session</text>
+        <text class="kind m" x="246" y="134" text-anchor="middle">session</text>
+
+        <!-- orchestrators -->
+        <rect x="40.5" y="272.5" width="151" height="47" rx="8" class="node lead"/>
+        <text class="title" x="116" y="293" text-anchor="middle">Orchestrator A</text>
+        <text class="kind m" x="116" y="310" text-anchor="middle">orchestrator</text>
+        <rect x="300.5" y="272.5" width="151" height="47" rx="8" class="node lead"/>
+        <text class="title" x="376" y="293" text-anchor="middle">Orchestrator B</text>
+        <text class="kind m" x="376" y="310" text-anchor="middle">orchestrator</text>
+
+        <!-- agents -->
+        <g class="node agent">
+          <rect x="18.5" y="424.5" width="83" height="47" rx="8"/>
+          <rect x="130.5" y="424.5" width="83" height="47" rx="8"/>
+          <rect x="334.5" y="424.5" width="83" height="47" rx="8"/>
+        </g>
+        <text class="title" x="60" y="445" text-anchor="middle">Agent A1</text>
+        <text class="kind m" x="60" y="462" text-anchor="middle">agent</text>
+        <text class="title" x="172" y="445" text-anchor="middle">Agent A2</text>
+        <text class="kind m" x="172" y="462" text-anchor="middle">agent</text>
+        <text class="title" x="376" y="445" text-anchor="middle">Agent B1</text>
+        <text class="kind m" x="376" y="462" text-anchor="middle">agent</text>
+
+        <use href="#stop" x="249.5" y="438" width="20" height="20"/>
+
+        <!-- workstream boards -->
+        <rect x="20.5" y="528.5" width="191" height="29" rx="14.5" class="channel"/>
+        <text x="116" y="547.5" text-anchor="middle" font-size="12" data-fit="26 206"><tspan class="m f-orange-2" font-size="11.5">ws:&lt;workstreamId&gt;</tspan><tspan class="f-t3" dx="6">A's board</tspan></text>
+        <rect x="280.5" y="528.5" width="191" height="29" rx="14.5" class="channel"/>
+        <text x="376" y="547.5" text-anchor="middle" font-size="12" data-fit="286 466"><tspan class="m f-orange-2" font-size="11.5">ws:&lt;workstreamId&gt;</tspan><tspan class="f-t3" dx="6">B's board</tspan></text>
+
+        <!-- task subagent -->
+        <rect x="0.5" y="610.5" width="232" height="83" rx="12" class="aside"/>
+        <use href="#stop" x="15" y="642" width="20" height="20"/>
+        <text class="title" x="46" y="648" data-fit="44 226">Task subagent</text>
+        <text x="46" y="667" font-size="12" data-fit="44 226"><tspan class="m f-mute" font-size="11.5">task</tspan><tspan class="f-red-2" dx="7">no DMs, no boards</tspan></text>
+
+        <!-- what the denied path means -->
+        <rect x="259.5" y="610.5" width="232" height="83" rx="12" class="wall"/>
+        <text x="375.5" y="637" text-anchor="middle" class="f-red-2" font-size="12.5" font-weight="600" data-fit="266 486">Orchestrator A and Session</text>
+        <text x="375.5" y="656" text-anchor="middle" class="f-t2" font-size="12.5" data-fit="266 486">cannot DM a foreign SpawnAgent:</text>
+        <text x="375.5" y="675" text-anchor="middle" class="f-t2" font-size="12.5" data-fit="266 486">they message Orchestrator B instead</text>
+      </svg>
+
+      <div class="legend">
+        <div><svg width="30" height="8"><path class="dm" d="M0,4 H30"/></svg>Direct message, both ways</div>
+        <div><svg width="30" height="8"><path class="board" d="M0,4 H30"/></svg>Board access</div>
+        <div><svg width="30" height="8"><path class="deny" d="M1,4 H30"/></svg>Denied by <code>authorize()</code></div>
+        <div><svg width="30" height="20"><use href="#stop" x="5" y="0" width="20" height="20"/></svg>Hard stop, no path through</div>
+      </div>
+      <p>Two sessions with no green line between them cannot DM each other.</p>
+    </section>
+
+    <div class="rule"></div>
+
+    <section>
+      <h2><code>send_message</code> delivery pipeline</h2>
+      <p class="path">src/mcp/tools/send-message.ts →<br>src/messaging/service.ts → envelope.ts</p>
+
+      <div class="steps">
+        <div class="step">
+          <h3><span class="num">1</span>Resolve both sessions</h3>
+          <p class="code">caller: _meta.assemblySessionId
+peer:   to (session UUID or URL)
+→ IdentityResolver</p>
+          <div class="chips"><span class="chip">task</span><span class="chip">agent</span><span class="chip">orchestrator</span><span class="chip">session</span></div>
+        </div>
+        <svg width="311" height="34" viewBox="0 0 311 34"><path class="stroke" d="M25,0 V33" marker-end="url(#ah-g)"/><text class="m f-mute" x="40" y="21" font-size="11">caller + peer</text></svg>
+
+        <div class="step">
+          <h3><span class="num">2</span>Authorize</h3>
+          <p class="code">authorize(caller, 'post',
+  { kind: 'dm', peer })</p>
+          <p class="result deny"><b>Policy denied: &lt;reason&gt;</b>a task on either side, an archived peer, yourself, or no green line</p>
+        </div>
+        <svg width="311" height="34" viewBox="0 0 311 34"><path class="stroke" d="M25,0 V33" marker-end="url(#ah-g)"/><text class="m f-mute" x="40" y="21" font-size="11">allowed</text></svg>
+
+        <div class="step">
+          <h3><span class="num">3</span>Envelope &amp; attribute</h3>
+          <p class="code">[swarm · reply via swarm send_message(to="&lt;caller&gt;") …]</p>
+          <p class="body"><code>buildApiSender()</code> labels who spoke:</p>
+          <div class="who">
+            <span class="chip">orchestrator</span><span>to its own agents</span>
+            <span class="chip">agent</span><span>to everyone else, with a title:</span>
+            <code>workstream: … · peer: … · session: …</code>
+          </div>
+        </div>
+        <svg width="311" height="34" viewBox="0 0 311 34"><path class="stroke" d="M25,0 V33" marker-end="url(#ah-g)"/><text class="m f-mute" x="40" y="21" font-size="11">text + sender</text></svg>
+
+        <div class="step done">
+          <h3><span class="num">4</span>Deliver (1 hop)</h3>
+          <p class="code">postMessage() with Idempotency-Key</p>
+          <p class="result ok"><b>delivered</b>one call into the peer's session returns <code>droidMessageId</code></p>
+          <p class="body">A failed delivery throws, so the tool call returns <code>isError: true</code>.</p>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <p class="caption">
+    <svg width="26" height="26" viewBox="0 0 26 26"><circle class="ok-disc" cx="13" cy="13" r="12"/><path class="ok-tick" d="M8,13.4 L11.6,17 L18.2,9.6"/></svg>
+    <span>Discovery (<code>discover</code>, <code>search_sessions</code>, <code>read_session</code>) is unrestricted for all 4 roles. <code>discover</code> marks every peer <code>canMessage: boolean</code>; <code>search_sessions</code> does too when it can resolve the caller.</span>
+  </p>
+</main>
+</body>
+</html>

@@ -17,6 +17,7 @@ Keep the strict one-way dependency DAG across `src/` (`core/` ← `sessions/` & 
 - `src/mcp/`: MCP protocol surface (`server.ts`, `schemas.ts`, and one file per tool group in `tools/`). Keep each tool's registration, Zod schema, annotations, and agent-facing description together in `src/mcp/tools/`.
 - `src/index.ts`: runs MCP over stdio by default. `src/boards.ts` handles the `boards` command using the same schemas and store.
 - `src/test/`: shared `FakeFactoryGateway` fixture and per-layer Vitest suites (excluded from `dist/` via `tsconfig.json`).
+- `assets/source/`: what the README's diagrams (`diagrams/`) and boards walkthrough (`boards/`) are rendered from. Change a drawn fact there and render again; never edit the image.
 
 Run `npm run typecheck`, `npm run build`, and `npm test` before shipping code.
 Keep `FACTORY_API_KEY`, local MCP configs, and `.agents/` ledgers out of the repository.
