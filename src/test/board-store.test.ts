@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { topicChannelId, workstreamChannelId } from '../core/types.js';
-import { ContextSpaceBoardStore, resolveEffectiveSubscribers } from '../messaging/board-store.js';
+import { POST_KINDS, topicChannelId, workstreamChannelId, type Follow } from '../core/types.js';
+import { ContextSpaceBoardStore, wakeFollowers } from '../messaging/board-store.js';
 import { FakeFactoryGateway, IDS, makeOrchestrator } from './fixture.js';
 
 const board = { channelId: workstreamChannelId(IDS.wsA), spaceId: 'space_ws_a' };
@@ -140,6 +140,59 @@ describe('ContextSpaceBoardStore', () => {
     expect(await store.listSubscribers(board)).toEqual([]);
   });
 
+  it('stores the kinds a wake follow names in one form and clears them without losing its place', async () => {
+    const gw = new FakeFactoryGateway();
+    const store = new ContextSpaceBoardStore(gw, randomUUID);
+    await store.upsertSubscription({ ...reader, delivery: 'passive' });
+    await store.appendMessage(message);
+    const { cursor } = await store.readMessages(reader);
+    const saved = () => [...gw.docs.values()].find(doc => doc.path.includes('/subs/'))!.version;
+
+    const filtered = await store.upsertSubscription({ ...reader, delivery: 'wake', kinds: ['question', 'handoff', 'question'] });
+    expect(filtered).toMatchObject({ delivery: 'wake', kinds: ['handoff', 'question'], cursors: { all: cursor } });
+    const version = saved();
+    await store.upsertSubscription({ ...reader, delivery: 'wake', kinds: ['question', 'handoff'] });
+    expect(saved()).toBe(version);
+    expect(await store.listSubscribers(board)).toEqual([filtered]);
+
+    const every = await store.upsertSubscription({ ...reader, delivery: 'wake', kinds: [...POST_KINDS] });
+    expect(every).not.toHaveProperty('kinds');
+    expect(every.cursors.all).toEqual(cursor);
+    const none = await store.upsertSubscription({ ...reader, delivery: 'wake', kinds: [] });
+    expect(none).toMatchObject({ delivery: 'passive', cursors: { all: cursor } });
+    expect(none).not.toHaveProperty('kinds');
+  });
+
+  it('reads a hand-edited follow in its one form, and one that names no post kind as passive', async () => {
+    const gw = new FakeFactoryGateway();
+    const store = new ContextSpaceBoardStore(gw, randomUUID);
+    await store.upsertSubscription({ ...reader, delivery: 'wake' });
+    await store.upsertSubscription({ ...board, sessionId: IDS.agentA2, delivery: 'wake' });
+    const doc = () => [...gw.docs.values()].find(d => d.path.endsWith(`${reader.sessionId}.json`))!;
+    const edit = (kinds: unknown) => gw.updateContextDocument(
+      board.spaceId, doc().id, doc().version,
+      JSON.stringify({ current: { delivery: 'wake', kinds, cursors: {}, updatedAt: 1 } })
+    );
+    const question = { senderId: IDS.wsA, kind: 'question' as const };
+
+    await edit(['question', 'handoff', 'question']);
+    const { version } = doc();
+    expect(await store.upsertSubscription({ ...reader, delivery: 'wake', kinds: ['handoff', 'question'] }))
+      .toMatchObject({ kinds: ['handoff', 'question'] });
+    expect(doc().version).toBe(version);
+
+    for (const kinds of [[], ['not-a-kind'], 'question', null]) {
+      await edit(kinds);
+      const subs = await store.listSubscribers(board);
+      expect(subs.find(sub => sub.sessionId === reader.sessionId)).toEqual({
+        channelId: board.channelId, threadId: '', sessionId: reader.sessionId, delivery: 'passive', cursors: {}, updatedAt: 1,
+      });
+      expect(wakeFollowers(subs, question)).toEqual([IDS.agentA2]);
+    }
+    await store.upsertSubscription({ ...reader, delivery: 'wake' });
+    expect(wakeFollowers(await store.listSubscribers(board), question)).toHaveLength(2);
+  });
+
   it('retries a conflicted writer tail without losing or duplicating rows and rotates bounded segments', async () => {
     const gw = new FakeFactoryGateway();
     const store = new ContextSpaceBoardStore(gw, randomUUID);
@@ -217,21 +270,23 @@ describe('ContextSpaceBoardStore', () => {
   });
 });
 
-describe('resolveEffectiveSubscribers', () => {
-  it('applies wake > passive precedence across channel + thread subs and excludes sender', () => {
+describe('wakeFollowers', () => {
+  it('names each wake follower of the channel or thread that takes the kind, once, and never the sender', () => {
     const ch = workstreamChannelId(IDS.wsA);
+    const sub = (sessionId: string, threadId: string, follow: Follow) =>
+      ({ channelId: ch, threadId, sessionId, cursors: {}, updatedAt: 1, ...follow });
     const subs = [
-      { channelId: ch, threadId: '', sessionId: IDS.agentA1, delivery: 'passive' as const, cursors: {}, updatedAt: 1 },
-      { channelId: ch, threadId: 'root-1', sessionId: IDS.agentA1, delivery: 'wake' as const, cursors: {}, updatedAt: 2 },
-      { channelId: ch, threadId: '', sessionId: IDS.agentA2, delivery: 'passive' as const, cursors: {}, updatedAt: 1 },
-      { channelId: ch, threadId: 'root-1', sessionId: IDS.wsA, delivery: 'wake' as const, cursors: {}, updatedAt: 2 },
-      { channelId: ch, threadId: 'other-thread', sessionId: IDS.wsB, delivery: 'wake' as const, cursors: {}, updatedAt: 2 },
+      sub(IDS.agentA1, '', { delivery: 'passive' }),
+      sub(IDS.agentA1, 'root-1', { delivery: 'wake' }),
+      sub(IDS.agentA2, '', { delivery: 'wake', kinds: ['handoff', 'question'] }),
+      sub(IDS.agentB1, '', { delivery: 'wake' }),
+      sub(IDS.agentB1, 'root-1', { delivery: 'wake' }),
+      sub(IDS.wsA, 'root-1', { delivery: 'wake' }),
+      sub(IDS.wsB, 'other-thread', { delivery: 'wake' }),
     ];
-
-    const effective = resolveEffectiveSubscribers(subs, 'root-1', IDS.wsA);
-    expect(effective).toEqual([
-      { sessionId: IDS.agentA1, delivery: 'wake' },
-      { sessionId: IDS.agentA2, delivery: 'passive' },
-    ]);
+    const reply = { senderId: IDS.wsA, threadId: 'root-1' };
+    expect(wakeFollowers(subs, { ...reply, kind: 'finding' })).toEqual([IDS.agentA1, IDS.agentB1]);
+    expect(wakeFollowers(subs, { ...reply, kind: 'question' })).toEqual([IDS.agentA1, IDS.agentA2, IDS.agentB1]);
+    expect(wakeFollowers(subs, { senderId: IDS.agentB1, kind: 'handoff' })).toEqual([IDS.agentA2]);
   });
 });

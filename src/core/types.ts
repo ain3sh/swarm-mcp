@@ -116,8 +116,6 @@ export function compactArtifacts(
   return { artifacts: sorted.slice(0, maxItems), artifactCount: artifacts.length };
 }
 
-export type DeliveryMode = 'passive' | 'wake';
-
 export interface ChannelRecord {
   id: ChannelId;
   topic?: string;
@@ -148,14 +146,16 @@ export type BoardRecord = RecordFields & (
   | { kind: 'label'; targetId: string; label: BoardLabel }
 );
 
-export interface Subscription {
+/** How a follow delivers. Only `wake` can name the post kinds that interrupt it; without `kinds` every kind does. */
+export type Follow = { delivery: 'passive' } | { delivery: 'wake'; kinds?: PostKind[] };
+
+export type Subscription = {
   threadId: string;
   channelId: ChannelId;
   sessionId: string;
-  delivery: DeliveryMode;
   cursors: Partial<Record<BoardRecord['kind'] | 'all', BoardCursor>>;
   updatedAt: number;
-}
+} & Follow;
 
 export type DeliveryReceipt =
   | {
