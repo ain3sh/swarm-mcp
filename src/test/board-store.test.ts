@@ -31,6 +31,22 @@ describe('ContextSpaceBoardStore', () => {
     expect((await store.readMessages(thread)).messages).toEqual([]);
   });
 
+  it('distinguishes human writers on case-insensitive storage without changing cursor IDs', async () => {
+    const gw = new FakeFactoryGateway();
+    gw.spaces.set('org', { id: 'org', name: 'swarm-boards', accessScope: 'organization' });
+    const store = new ContextSpaceBoardStore(gw, randomUUID);
+    const channel = 'ch:Case.';
+    for (const userId of ['aaa', 'aaG', 'aaa']) {
+      gw.getWhoami = async () => ({ principalKind: 'human', userId });
+      await store.postHuman({ channel, body: userId });
+    }
+    const paths = [...gw.docs.values()].map(doc => doc.path.toLowerCase());
+    expect(new Set(paths).size).toBe(2);
+    const page = await store.inspect({ channel: 'ch:case.' });
+    expect(page.cursor).toEqual({ 'human:YWFh': 2, 'human:YWFH': 1 });
+    expect((await store.inspect({ channel, cursor: page.cursor })).messages).toEqual([]);
+  });
+
   it('keeps thread progress independent even beyond a single subscriber document', async () => {
     const gw = new FakeFactoryGateway();
     const store = new ContextSpaceBoardStore(gw, randomUUID);

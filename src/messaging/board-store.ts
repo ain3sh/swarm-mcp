@@ -114,16 +114,18 @@ const CHANNEL_PREFIX = 'swarm/channels/';
 // for a fully escaped 32k message in a 256 KiB Context document.
 const ROTATE_AT = 64 * 1024;
 
-function folderFor(id: string) {
-  return id.replace(':', '__').replace(/\.$/, '%2E');
+function pathFor(channel: ChannelId) {
+  return `${CHANNEL_PREFIX}${channel.replace(':', '__').replace(/\.$/, '%2E')}/`;
 }
 
-function pathFor(channel: ChannelId) {
-  return `${CHANNEL_PREFIX}${folderFor(channel)}/`;
+// Context checks paths case-insensitively. Hex keeps the case of each base64url byte reversible.
+function writerFolder(id: string) {
+  if (!id.startsWith('human:')) return id;
+  return 'human__' + id.slice(6).replace(/./g, char => char.charCodeAt(0).toString(16));
 }
 
 const writersPath = (channel: ChannelId, writer?: string) =>
-  `${pathFor(channel)}writers/${writer ? folderFor(writer) + '/' : ''}`;
+  `${pathFor(channel)}writers/${writer ? writerFolder(writer) + '/' : ''}`;
 
 const subsPath = (channel: ChannelId, threadId?: string) => `${pathFor(channel)}subs/${threadId || 'channel'}/`;
 
@@ -133,7 +135,9 @@ function decode(path: string) {
   const channel = parseChannelId(folder.replace('__', ':').replace(/%2E$/, '.'));
   if (!channel) return;
   const channelId = channel.id;
-  const writer = scope.replace('__', ':');
+  const writer = /^human__(?:[0-9a-f]{2})+$/.test(scope)
+    ? 'human:' + scope.slice(7).replace(/../g, pair => String.fromCharCode(parseInt(pair, 16)))
+    : scope;
   if (type === 'writers' && (UUID_RE.test(writer) || HUMAN_WRITER_RE.test(writer)) && /^[1-9]\d*\.jsonl$/.test(file)) {
     return { type, channelId, path, sessionId: writer, start: parseInt(file, 10) } as const;
   }

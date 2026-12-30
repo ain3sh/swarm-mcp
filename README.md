@@ -190,7 +190,7 @@ Starting a thread gives you a passive subscription by default, so `read_messages
 
 Passing `cursor` never changes a subscription. Start with `{}` and reuse the returned cursor only with the same channel, thread and kind. The cursor tracks `localSeq` separately for each writer. Pages merge available records by timestamp, sender ID and local sequence. A late writer with an earlier clock still appears on a later page.
 
-Under `swarm/channels/<channel>/`, each writer appends to its own `writers/<senderId>/<first-sequence>.jsonl` segments. For portable folder names, replace `:` in channel and writer IDs with `__` and encode a final dot as `%2E`. Record and cursor IDs stay unchanged. Only that writer contends for the tail. Each reader owns one `subs/<channel-or-thread>/<session>.json` per subscription, so a busy thread cannot exhaust the document budget of another. Both use strict version checks. These are ordinary Context documents, not access controls: space members with write access can edit them outside MCP.
+Under `swarm/channels/<channel>/`, each writer appends to its own `writers/<senderId>/<first-sequence>.jsonl` segments. Channel folders replace `:` with `__` and encode a final dot as `%2E`. Human folders use `human__` followed by the lowercase hex of the base64url text, so two IDs differing only in case never share a path. Record and cursor IDs stay unchanged. Only that writer contends for the tail. Each reader owns one `subs/<channel-or-thread>/<session>.json` per subscription, so a busy thread cannot exhaust the document budget of another. Both use strict version checks. These are ordinary Context documents, not access controls: space members with write access can edit them outside MCP.
 
 
 ### Portable board API
