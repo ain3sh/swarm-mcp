@@ -1,6 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
+import { POST_KINDS } from '../../core/types.js';
 import type { SwarmMessagingService } from '../../messaging/service.js';
 import {
   deliveryReceiptSchema,
@@ -52,10 +53,11 @@ export function registerSendMessageTool(
               .min(1)
               .describe('Target session UUID/URL, `ws:<workstreamId>`, or `ch:<slug>`.'),
             ...messageFields,
+            kind: z.enum(POST_KINDS).optional().describe('Board posts only: defaults to finding.'),
             thread_id: z
               .string()
               .trim()
-              .min(1)
+              .uuid()
               .optional()
               .describe('Board channels only: root message ID to reply inside an existing thread.'),
             expect_reply: z
@@ -80,8 +82,9 @@ export function registerSendMessageTool(
           recipientStatus: sessionStatusSchema.optional(),
           channelId: z.string().optional(),
           threadId: z.string().optional(),
-          seq: z.number().optional(),
+          localSeq: z.number().optional(),
           deliveries: z.array(deliveryReceiptSchema),
+          wakeError: z.string().optional(),
         }),
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
       },
@@ -93,6 +96,7 @@ export function registerSendMessageTool(
             to: args.to,
             body: args.body,
             ...(args.attachments && { attachments: args.attachments }),
+            ...(args.kind && { kind: args.kind }),
             ...(args.thread_id !== undefined ? { threadId: args.thread_id } : {}),
             ...(args.expect_reply !== undefined ? { expectReply: args.expect_reply } : {}),
             ...(args.topic !== undefined ? { topic: args.topic } : {}),

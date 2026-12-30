@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
+
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import { SdkFactoryGateway, type FactoryGateway } from '../core/gateway.js';
 import { IdentityResolver } from '../core/identity.js';
 import type { SwarmConfig } from '../core/types.js';
-import { ContextSpaceBoardStore, type BoardStore } from '../messaging/board-store.js';
+import { ContextSpaceBoardStore } from '../messaging/board-store.js';
 import { DeliverySink } from '../messaging/envelope.js';
 import { SwarmMessagingService } from '../messaging/service.js';
 import { SwarmDiscoveryService } from '../sessions/discover.js';
@@ -18,14 +20,13 @@ import { boardGuidance, dmGuidance, registerSendMessageTool } from './tools/send
 export interface SwarmServerDependencies {
   config: SwarmConfig;
   gateway?: FactoryGateway;
-  boardStore?: BoardStore;
 }
 
 export interface SwarmRuntime {
   server: McpServer;
   gateway: FactoryGateway;
   identity: IdentityResolver;
-  boardStore: BoardStore;
+  boardStore: ContextSpaceBoardStore;
   messaging: SwarmMessagingService;
   discovery: SwarmDiscoveryService;
   search: SwarmSearchService;
@@ -44,7 +45,7 @@ function buildServerInstructions(enableBoards: boolean): string {
   if (enableBoards) {
     core.push(
       `- ${boardGuidance}`,
-      '- Use `subscribe_channel` (`passive` or `wake`), `read_messages` (advances cursor), `list_channels`, and `unsubscribe_channel`.'
+      '- Use `subscribe_channel` (`passive` or `wake`), `read_messages` (filter by kind or replay with a cursor), `label_message` (annotate without waking), `list_channels`, and `unsubscribe_channel`.'
     );
   }
   return core.join('\n');
@@ -54,7 +55,7 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
   const { config } = deps;
   const gateway = deps.gateway ?? new SdkFactoryGateway({ apiKey: config.apiKey });
   const identity = new IdentityResolver(gateway);
-  const boardStore = deps.boardStore ?? new ContextSpaceBoardStore(gateway);
+  const boardStore = new ContextSpaceBoardStore(gateway, randomUUID);
   const delivery = new DeliverySink(gateway);
   const messaging = new SwarmMessagingService(identity, boardStore, delivery, config);
   const discovery = new SwarmDiscoveryService(gateway, identity, config);

@@ -1,7 +1,6 @@
 import {
   ContextApiError,
   createContextDocument,
-  createContextSpace,
   getContextDocumentByPath,
   listContextDocuments,
   listContextSpaces,
@@ -13,6 +12,7 @@ import {
   getMessage,
   getMessages,
   getSession,
+  getWhoami,
   listChildSessions,
   listHomeWorkstreams,
   type ListHomeWorkstreamsResponse,
@@ -132,6 +132,7 @@ export interface PostMessageOutput {
 export interface ContextSpaceInfo {
   id: string;
   name: string;
+  accessScope: 'organization' | 'members';
 }
 
 export interface ContextDoc {
@@ -142,6 +143,8 @@ export interface ContextDoc {
 }
 
 export interface ContextDocMeta {
+  createdAt: string;
+  body?: string;
   id: string;
   path: string;
   version: string;
@@ -152,6 +155,7 @@ export interface ContextDocMeta {
  * All SDK/API calls go through here so every module is testable without network I/O.
  */
 export interface FactoryGateway {
+  getWhoami(): Promise<{ principalKind?: string; userId: string }>;
   getSession(sessionId: string): Promise<RawSession | null>;
   listSessions(params?: {
     limit?: number;
@@ -192,8 +196,7 @@ export interface FactoryGateway {
 
   // Factory Context Spaces (cloud-hosted storage for message boards & pub/sub)
   listContextSpaces(): Promise<ContextSpaceInfo[]>;
-  createContextSpace(name: string, accessScope: 'organization' | 'members'): Promise<ContextSpaceInfo>;
-  listContextDocuments(spaceId: string, pathPrefix?: string): Promise<ContextDocMeta[]>;
+  listContextDocuments(spaceId: string, pathPrefix?: string, include?: 'body'): Promise<ContextDocMeta[]>;
   getContextDocumentByPath(spaceId: string, docPath: string): Promise<ContextDoc | null>;
   createContextDocument(spaceId: string, docPath: string, body: string): Promise<ContextDocMeta>;
   updateContextDocument(
@@ -326,6 +329,15 @@ export class SdkFactoryGateway implements FactoryGateway {
       apiKey: this.apiKey,
       baseUrl: DEFAULT_BASE_URL,
     };
+  }
+
+  async getWhoami() {
+    const actor = await v0('getWhoami', getWhoami({
+      client: this.client,
+      headers: { 'X-Factory-Whoami-Extended': 'true' },
+    }));
+    if (!actor) throw new Error('Missing authenticated principal.');
+    return actor;
   }
 
   async getSession(sessionId: string): Promise<RawSession | null> {
@@ -540,35 +552,21 @@ export class SdkFactoryGateway implements FactoryGateway {
   async listContextSpaces(): Promise<ContextSpaceInfo[]> {
     const spaces: ContextSpaceInfo[] = [];
     let cursor: string | undefined;
-    for (let page = 0; page < 10; page++) {
+    do {
       const res = await context(
         'listContextSpaces',
         listContextSpaces({ ...this.contextOpts(), limit: 100, ...(cursor ? { cursor } : {}) })
       );
-      for (const item of res.items) {
-        spaces.push({ id: item.id, name: item.name });
-      }
-      if (!res.nextCursor) break;
-      cursor = res.nextCursor;
-    }
+      spaces.push(...res.items);
+      cursor = res.nextCursor ?? undefined;
+    } while (cursor);
     return spaces;
   }
 
-  async createContextSpace(
-    name: string,
-    accessScope: 'organization' | 'members'
-  ): Promise<ContextSpaceInfo> {
-    const res = await context(
-      'createContextSpace',
-      createContextSpace({ ...this.contextOpts(), name, accessScope })
-    );
-    return { id: res.id, name: res.name };
-  }
-
-  async listContextDocuments(spaceId: string, pathPrefix?: string): Promise<ContextDocMeta[]> {
+  async listContextDocuments(spaceId: string, pathPrefix?: string, include?: 'body'): Promise<ContextDocMeta[]> {
     const docs: ContextDocMeta[] = [];
     let cursor: string | undefined;
-    for (let page = 0; page < 20; page++) {
+    do {
       const res = await context(
         'listContextDocuments',
         listContextDocuments({
@@ -576,15 +574,17 @@ export class SdkFactoryGateway implements FactoryGateway {
           spaceId,
           limit: 100,
           ...(pathPrefix ? { pathPrefix } : {}),
+          ...(include && { include }),
           ...(cursor ? { cursor } : {}),
         })
       );
+      if (res.omittedItems) throw new Error(`Incomplete document listing in space ${spaceId}.`);
       for (const item of res.items) {
-        docs.push({ id: item.id, path: item.path, version: item.version });
+        const { id, path, version, createdAt, body } = item;
+        docs.push({ id, path, version, createdAt, ...(body !== undefined && { body }) });
       }
-      if (!res.nextCursor) break;
-      cursor = res.nextCursor;
-    }
+      cursor = res.nextCursor ?? undefined;
+    } while (cursor);
     return docs;
   }
 
@@ -608,7 +608,7 @@ export class SdkFactoryGateway implements FactoryGateway {
       'createContextDocument',
       createContextDocument({ ...this.contextOpts(), spaceId, path: docPath, body })
     );
-    return { id: res.id, path: res.path, version: res.version };
+    return { id: res.id, path: res.path, version: res.version, createdAt: res.createdAt };
   }
 
   async updateContextDocument(

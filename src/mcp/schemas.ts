@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { WORKSTREAM_ACCESS } from '../core/types.js';
+import { HUMAN_WRITER_RE, LABELS, POST_KINDS, RECORD_KINDS, WORKSTREAM_ACCESS } from '../core/types.js';
 
 export const sessionKindSchema = z.enum(['task', 'agent', 'orchestrator', 'session']);
 export const sessionStatusSchema = z.enum(['idle', 'pending', 'running']);
@@ -58,12 +58,38 @@ export const discoveredPeerSchema = z.object({
   updatedAt: z.string(),
 });
 
+const writerId = z.union([z.string().uuid(), z.string().regex(HUMAN_WRITER_RE)]);
+export const boardCursor = z.record(writerId, z.number().int().nonnegative());
+
+const recordFields = z.object({
+  id: z.string().uuid(),
+  senderId: writerId,
+  senderLabel: z.string(),
+  localSeq: z.number().int().positive(),
+  createdAt: z.string().datetime(),
+  threadId: z.string().uuid().optional(),
+});
+
+export const boardRecord = z.discriminatedUnion('kind', [
+  recordFields.extend({
+    kind: z.enum(POST_KINDS),
+    topic: z.string().optional(),
+    body: z.string(),
+    expectReply: z.boolean(),
+  }),
+  recordFields.extend({
+    kind: z.literal('label'),
+    targetId: z.string().uuid(),
+    label: z.enum(LABELS),
+  }),
+]);
+
 export const subscriptionSchema = z.object({
-  channelId: z.string(),
-  threadId: z.string(),
-  sessionId: z.string(),
   delivery: z.enum(['passive', 'wake']),
-  cursorSeq: z.number(),
+  cursors: z.record(z.enum([...RECORD_KINDS, 'all']), boardCursor),
+  threadId: z.union([z.literal(''), z.string().uuid()]),
+  channelId: z.string(),
+  sessionId: z.string().uuid(),
   updatedAt: z.string(),
 });
 

@@ -107,6 +107,7 @@ export function makeTask(
 }
 
 interface StoredDoc extends ContextDoc {
+  createdAt: string;
   spaceId: string;
 }
 
@@ -187,6 +188,8 @@ export class FakeFactoryGateway implements FactoryGateway {
     const s = this.sessions.get(sessionId);
     if (s) s.messageCount = list.length;
   }
+
+  async getWhoami(): ReturnType<FactoryGateway['getWhoami']> { return { principalKind: 'human', userId: IDS.wsA }; }
 
   async getSession(sessionId: string): Promise<RawSession | null> {
     return this.sessions.get(sessionId) ?? null;
@@ -334,21 +337,13 @@ export class FakeFactoryGateway implements FactoryGateway {
     return [...this.spaces.values()];
   }
 
-  async createContextSpace(
-    name: string,
-    _accessScope: 'organization' | 'members'
-  ): Promise<ContextSpaceInfo> {
-    const info: ContextSpaceInfo = { id: `space_${randomUUID().slice(0, 8)}`, name };
-    this.spaces.set(info.id, info);
-    return info;
-  }
-
-  async listContextDocuments(spaceId: string, pathPrefix?: string): Promise<ContextDocMeta[]> {
+  async listContextDocuments(spaceId: string, pathPrefix?: string, include?: 'body'): Promise<ContextDocMeta[]> {
     const out: ContextDocMeta[] = [];
     for (const doc of this.docs.values()) {
       if (doc.spaceId !== spaceId) continue;
       if (pathPrefix && !doc.path.startsWith(pathPrefix)) continue;
-      out.push({ id: doc.id, path: doc.path, version: doc.version });
+      const { id, path, version, createdAt, body } = doc;
+      out.push({ id, path, version, createdAt, ...(include && { body }) });
     }
     return out;
   }
@@ -368,6 +363,7 @@ export class FakeFactoryGateway implements FactoryGateway {
       throw new FactoryApiError('createContextDocument', 409, { detail: 'Document already exists.' });
     }
     const doc: StoredDoc = {
+      createdAt: new Date(this.nextTimestamp()).toISOString(),
       id: `doc_${randomUUID().slice(0, 8)}`,
       spaceId,
       path: docPath,
@@ -375,7 +371,7 @@ export class FakeFactoryGateway implements FactoryGateway {
       body,
     };
     this.docs.set(key, doc);
-    return { id: doc.id, path: doc.path, version: doc.version };
+    return { id: doc.id, path: doc.path, version: doc.version, createdAt: doc.createdAt };
   }
 
   async updateContextDocument(
@@ -408,7 +404,7 @@ export class FakeFactoryGateway implements FactoryGateway {
 
 export function buildStandardFixture(): FakeFactoryGateway {
   const gw = new FakeFactoryGateway();
-  gw.spaces.set('space_ws_a', { id: 'space_ws_a', name: 'Workstream A Space' });
+  gw.spaces.set('space_ws_a', { id: 'space_ws_a', name: 'Workstream A Space', accessScope: 'members' });
   gw.addSession(
     makeOrchestrator(IDS.wsA, 'Auth Refactor Workstream', {
       spaceId: 'space_ws_a',

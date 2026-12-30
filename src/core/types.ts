@@ -45,13 +45,9 @@ export type ParsedChannel =
   | { kind: 'ws'; id: `ws:${string}`; workstreamId: string }
   | { kind: 'ch'; id: `ch:${string}`; slug: string };
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SESSION_URL_RE = /\/sessions\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[/?#]|$)/i;
 const TOPIC_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-
-export function isUuid(value: string): boolean {
-  return UUID_RE.test(value);
-}
 
 /**
  * Extracts a bare session UUID from either a UUID string or a Factory session URL
@@ -85,7 +81,7 @@ export function topicChannelId(slug: string): `ch:${string}` {
 export function parseChannelId(raw: string): ParsedChannel | null {
   if (raw.startsWith('ws:')) {
     const wsId = raw.slice(3).toLowerCase();
-    if (!isUuid(wsId)) return null;
+    if (!UUID_RE.test(wsId)) return null;
     return { kind: 'ws', id: `ws:${wsId}`, workstreamId: wsId };
   }
   if (raw.startsWith('ch:')) {
@@ -129,26 +125,35 @@ export interface ChannelRecord {
   createdAt: number;
 }
 
-export interface BoardMessage {
+export const POST_KINDS = ['finding', 'dead_end', 'claim', 'handoff', 'question'] as const;
+export const LABELS = ['verified', 'disproved', 'superseded', 'stale'] as const;
+export const RECORD_KINDS = [...POST_KINDS, 'label'] as const;
+
+export const HUMAN_WRITER_RE = /^human:[A-Za-z0-9_-]+$/;
+export type BoardCursor = Record<string, number>;
+export type PostKind = typeof POST_KINDS[number];
+export type BoardLabel = typeof LABELS[number];
+
+interface RecordFields {
   id: string;
-  channelId: ChannelId;
-  seq: number;
-  /** Root message ID for a reply in a thread, or undefined for top-level posts. */
-  threadId?: string;
   senderId: string;
   senderLabel: string;
-  body: string;
-  expectReply: boolean;
-  createdAt: number;
+  localSeq: number;
+  createdAt: string;
+  threadId?: string;
 }
 
+export type BoardRecord = RecordFields & (
+  | { kind: PostKind; body: string; expectReply: boolean; topic?: string }
+  | { kind: 'label'; targetId: string; label: BoardLabel }
+);
+
 export interface Subscription {
-  channelId: ChannelId;
-  /** Empty string '' for whole-channel subscription; root message ID for a thread subscription. */
   threadId: string;
+  channelId: ChannelId;
   sessionId: string;
   delivery: DeliveryMode;
-  cursorSeq: number;
+  cursors: Partial<Record<BoardRecord['kind'] | 'all', BoardCursor>>;
   updatedAt: number;
 }
 
@@ -189,7 +194,7 @@ export interface SwarmConfig extends SwarmPolicyConfig {
   apiKey: string;
 }
 
-export function loadConfigFromEnv(env: NodeJS.ProcessEnv = process.env): SwarmConfig {
+export function loadConfigFromEnv(env: Record<string, string | undefined>): SwarmConfig {
   const apiKey = env.FACTORY_API_KEY?.trim();
   if (!apiKey) {
     throw new Error(

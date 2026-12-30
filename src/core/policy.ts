@@ -12,6 +12,10 @@ function deny(reason: string): PolicyDecision {
 
 const ALLOW: PolicyDecision = { allowed: true };
 
+export function canUseTopics(caller: SessionIdentity, config: SwarmPolicyConfig): boolean {
+  return config.enableBoards && (caller.kind === 'orchestrator' || caller.kind === 'session');
+}
+
 /**
  * Canonical messaging authorization rules:
  *   - Task subagent: NO messaging (neither sender nor recipient).
@@ -110,7 +114,7 @@ export function authorize(
   }
 
   // Named topic / pub-sub channels (`ch:*`): orchestrators and plain sessions (not intra-workstream SpawnAgents).
-  if (caller.kind === 'orchestrator' || caller.kind === 'session') {
+  if (canUseTopics(caller, config)) {
     return ALLOW;
   }
   return deny(
