@@ -14,7 +14,7 @@ export interface DeliverInput {
 
 /**
  * Formats a self-contained header so even a cold-woken recipient (whose deferred
- * swarm tools are not yet loaded) knows how to reply via `send_message` and avoids
+ * swarm tools are not yet loaded) knows how to reply and avoids
  * dead-end plain-text replies or FYI ping-pong loops.
  */
 export function formatSwarmEnvelope(input: {
@@ -28,8 +28,8 @@ export function formatSwarmEnvelope(input: {
     const parts = [`from=${input.senderId}`];
     if (input.messageId) parts.push(`msg=${input.messageId}`);
     const replyTarget = input.threadId
-      ? `send_message(to="${input.channelId}", thread_id="${input.threadId}")`
-      : `send_message(to="${input.channelId}")`;
+      ? `board_post(channel="${input.channelId}", thread_id="${input.threadId}", body="…")`
+      : `board_post(channel="${input.channelId}", body="…")`;
     return `[swarm ${parts.join(' ')} · reply via swarm ${replyTarget} only if needed; plain text stays local]\n\n${input.body}`;
   }
   return `[swarm · reply via swarm send_message(to="${input.senderId}") only if needed; plain text stays local]\n\n${input.body}`;

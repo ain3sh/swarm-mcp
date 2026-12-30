@@ -42,29 +42,24 @@ function callWithCaller(
 }
 
 describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta.assemblySessionId)', () => {
-  it.each([false, true])('distinguishes waking DMs from board posts in both MCP surfaces (boards=%s)', async (boards) => {
-    const { client, close } = await connectTestClient(boards);
+  it('advertises and returns an identical DM contract with boards on and off', async () => {
+    const off = await connectTestClient(false);
+    const on = await connectTestClient(true);
     try {
-      const { tools } = await client.listTools();
-      const send = tools.find(tool => tool.name === 'send_message')!;
-      const instructions = client.getInstructions()!;
-      const dm = instructions.split('\n').find(line => line.includes('GitHub'));
-      expect(dm).toMatch(/DM.*discover.*read_session.*GitHub.*send_message.*status checks.*FYIs/);
-      expect(send.description).toContain(dm?.slice(2));
-
-      if (boards) {
-        const board = instructions.split('\n').find(line => line.includes('dead-end hypotheses'));
-        expect(board).toMatch(/ws:<workstreamId>.*ch:<slug>.*traces.*cross-file findings.*turn boundaries.*passive/);
-        expect(send.description).toContain(board?.slice(2));
-        expect(send.inputSchema.properties?.expect_reply).toMatchObject({
-          description: expect.stringMatching(/default false.*thread replies/i),
-        });
-      } else {
-        expect(instructions).not.toContain('ws:');
-        expect(send.description).not.toContain('ws:');
+      const send = async (client: Client) => (await client.listTools()).tools.find(t => t.name === 'send_message');
+      expect(await send(on.client)).toEqual(await send(off.client));
+      for (const { client, gw } of [on, off]) {
+        const dm = { to: IDS.agentA2, body: 'Check this.' };
+        for (const extra of [{ topic: 'Ignored?' }, { thread_id: IDS.wsA }, { expect_reply: true }, { kind: 'claim' }]) {
+          expect((await callWithCaller(client, 'send_message', { ...dm, ...extra }, IDS.agentA1)).isError).toBe(true);
+        }
+        expect(gw.postedMessages).toHaveLength(0);
+        const receipt = await callWithCaller(client, 'send_message', dm, IDS.agentA1);
+        expect(receipt.structuredContent).toMatchObject({ recipientId: dm.to, droidMessageId: expect.any(String) });
+        expect(receipt.structuredContent).not.toHaveProperty('deliveries');
       }
     } finally {
-      await close();
+      await Promise.all([off.close(), on.close()]);
     }
   });
 
@@ -85,7 +80,7 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
       expect(byName.get('read_session')?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get('send_message')?.annotations?.readOnlyHint).toBe(false);
       expect(client.getInstructions()).toContain('send_message');
-      expect(client.getInstructions()).toContain('plain assistant text');
+      expect(client.getInstructions()).toContain('Plain text stays here');
 
       const sendProps = Object.keys(
         (byName.get('send_message')?.inputSchema as { properties?: Record<string, unknown> })?.properties ?? {}
@@ -158,8 +153,8 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
       const missing = join(dir, 'missing.txt');
       for (const [to, why] of [
         [IDS.agentB1, 'Policy denied'],
-        [workstreamChannelId(IDS.wsA), 'Board channels'],
-        ['ch:updates', 'Board channels'],
+        [workstreamChannelId(IDS.wsA), 'recipient session UUID'],
+        ['ch:updates', 'recipient session UUID'],
       ] as const) {
         const result = await send(to, [missing]);
         expect(result.isError).toBe(true);
@@ -270,20 +265,20 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
       expect(result.isError).toBeFalsy();
       return result.structuredContent as Record<string, unknown>;
     };
-    const read = (args: Record<string, unknown>) => call(IDS.agentA2, 'read_messages', { target: channel, ...args });
+    const read = (args: Record<string, unknown>) => call(IDS.agentA2, 'board_inbox', { channel, ...args });
     try {
-      await call(IDS.agentA2, 'subscribe_channel', { channel, topic: 'Investigation' });
+      await call(IDS.agentA2, 'board_follow', { channel, delivery: 'passive' });
       const kinds = ['finding', 'dead_end', 'claim', 'handoff', 'question'];
       const ids: unknown[] = [];
       for (const kind of kinds) {
-        const { messageId } = await call(IDS.agentA1, 'send_message', { to: channel, kind, body: 'Same text' });
+        const { id: messageId } = await call(IDS.agentA1, 'board_post', { channel, kind, body: 'Same text' });
         ids.push(messageId);
       }
       const writer = (await gw.listContextDocuments('space_ws_a')).find(d => d.path.includes('/writers/'))!;
       const original = await gw.getContextDocumentByPath('space_ws_a', writer.path);
       const labels = ['verified', 'disproved', 'superseded', 'stale'];
       for (const label of labels) {
-        await call(IDS.wsA, 'label_message', { channel, message_id: ids[0], label });
+        await call(IDS.wsA, 'board_label', { channel, message_id: ids[0], label });
       }
       expect(await gw.getContextDocumentByPath('space_ws_a', writer.path)).toEqual(original);
       expect(gw.postedMessages).toHaveLength(0);
@@ -292,24 +287,21 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
         expect((await read({ kind })).messages).toEqual([]);
       }
       const snapshot = structuredClone([...gw.docs.values()]);
-      const inspect = (args: Record<string, unknown>) => call(IDS.agentA2, 'inspect_channel', { channel, ...args });
+      const inspect = (args: Record<string, unknown>) => call(IDS.agentA2, 'board_read', { channel, ...args });
       const first = await inspect({ thread_id: ids[0], limit: 1 });
       expect(first.messages).toMatchObject([{ id: ids[0], kind: 'finding' }]);
-      expect(first.channel).toMatchObject({ id: channel, topic: 'Investigation' });
-      expect(first.subscribers).toContainEqual(expect.objectContaining({
-        sessionId: IDS.agentA2, delivery: 'passive', cursors: expect.objectContaining({ finding: { [IDS.agentA1]: 1 } }),
-      }));
-      const page = await inspect({ thread_id: ids[0], limit: 1, cursor: first.cursor });
-      expect(page.messages).toMatchObject([{ kind: 'label', label: 'verified', targetId: ids[0] }]);
+      expect(Object.keys(first).sort()).toEqual(['messages', 'next_cursor']);
+      const page = await call(IDS.agentA2, 'board_read', { cursor: first.next_cursor });
+      expect(page.messages).toMatchObject([{ kind: 'label', label: 'verified', target: ids[0] }]);
       expect((await inspect({ kind: 'label' })).messages).toHaveLength(labels.length);
       for (const caller of [IDS.wsB, IDS.taskOfA1]) {
-        expect((await callWithCaller(client, 'inspect_channel', { channel }, caller)).isError).toBe(true);
+        expect((await callWithCaller(client, 'board_read', { channel }, caller)).isError).toBe(true);
       }
       expect([...gw.docs.values()]).toEqual(snapshot);
       const annotations = (await read({ kind: 'label' })).messages;
-      expect(annotations).toMatchObject(labels.map(label => ({ label, targetId: ids[0], senderId: IDS.wsA })));
+      expect(annotations).toMatchObject(labels.map(label => ({ label, target: ids[0], sender: IDS.wsA })));
       expect((await read({})).messages).toHaveLength(9);
-      expect((await read({ cursor: {} })).messages).toHaveLength(9);
+      expect((await inspect({})).messages).toHaveLength(9);
       expect((await read({})).messages).toEqual([]);
       const label = { channel, message_id: ids[0], label: 'verified' };
       for (const [id, args] of [
@@ -319,9 +311,74 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
         [IDS.wsA, { ...label, label: 'unknown' }],
         [IDS.wsA, { ...label, message_id: (annotations as { id: string }[])[0]!.id }],
       ] as const) {
-        expect((await callWithCaller(client, 'label_message', args, id)).isError).toBe(true);
+        expect((await callWithCaller(client, 'board_label', args, id)).isError).toBe(true);
       }
       expect((await read({})).messages).toEqual([]);
+    } finally {
+      await close();
+    }
+  });
+
+  it('pages a stable channel index, rejects mixed selectors and preserves the saved inbox on invalid calls', async () => {
+    const { client, gw, close } = await connectTestClient(true);
+    gw.spaces.set('org', { id: 'org', name: 'swarm-boards', accessScope: 'organization' });
+    const call = (name: string, args: Record<string, unknown>) => callWithCaller(client, name, args, IDS.wsA);
+    try {
+      const post = (channel: string) => call('board_post', { channel, body: 'Ready' });
+      for (const id of ['ch:one', 'ch:two']) await post(id);
+      expect((await callWithCaller(client, 'board_read', {}, IDS.taskOfA1)).isError).toBe(true);
+      const start = await call('board_read', { limit: 1 });
+      const cursor = (start.structuredContent as { next_cursor: string }).next_cursor;
+      expect(cursor).toEqual(expect.any(String));
+      await post('ch:three');
+      const docs = structuredClone([...gw.docs.values()]);
+      for (const args of [{ cursor, limit: 3 }, { cursor, channel: 'ch:one' }, { kind: 'claim' }, { cursor: {} }]) {
+        expect((await call('board_read', args)).isError).toBe(true);
+      }
+      const end = await call('board_read', { cursor });
+      expect(end.structuredContent).not.toHaveProperty('next_cursor');
+      expect((end.structuredContent as { channels: unknown[] }).channels).toHaveLength(1);
+      expect(JSON.stringify(end.structuredContent)).not.toContain('ch:three');
+      expect([...gw.docs.values()]).toEqual(docs);
+    } finally {
+      await close();
+    }
+  });
+
+  it('accounts for escaped text and cursor overhead before committing only the returned inbox records', async () => {
+    const { client, boardStore, close } = await connectTestClient(true);
+    const channel = workstreamChannelId(IDS.wsA);
+    const run = async (name: string, args: Record<string, unknown>) => {
+      const res = await callWithCaller(client, name, args, IDS.agentA1);
+      expect(res.isError).toBeFalsy();
+      const text = (res.content as Array<{ text: string }>)[0]!.text;
+      expect(text).toEqual(JSON.stringify(res.structuredContent));
+      expect(text).not.toMatch(/human:|localSeq|cursors|subscribers|expectReply/);
+      const data = res.structuredContent as { messages?: { body: string }[]; next_cursor?: string; more?: boolean };
+      if (text.length > 16_000) {
+        expect(data.messages).toHaveLength(1);
+        expect(data.messages![0]!.body.length).toBe(32_000);
+      }
+      return data;
+    };
+    try {
+      const bodies = ['start', '"'.repeat(4_000), '\n'.repeat(4_000), '🚀'.repeat(16_000), 'end'];
+      for (const body of bodies) await boardStore.postHuman({ channel, body });
+      expect((await callWithCaller(client, 'board_inbox', { channel }, IDS.agentA1)).isError).toBe(true);
+      await run('board_follow', { channel, delivery: 'passive' });
+      let read = await run('board_read', { channel });
+      const preview = [...read.messages!];
+      while (read.next_cursor) {
+        read = await run('board_read', { cursor: read.next_cursor });
+        preview.push(...read.messages!);
+      }
+      expect(preview.map(m => m.body)).toEqual(bodies);
+      for (const [i, expected] of [bodies.slice(0, 2), [bodies[2]], [bodies[3]], [bodies[4]]].entries()) {
+        const result = await run('board_inbox', { channel });
+        expect(result.messages!.map(m => m.body)).toEqual(expected);
+        expect(result.more).toBe(i < 3 ? true : undefined);
+      }
+      expect(await run('board_inbox', { channel })).toEqual({ messages: [] });
     } finally {
       await close();
     }
@@ -332,51 +389,50 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
     try {
       const listed = await client.listTools();
       expect(listed.tools.map((t) => t.name)).toEqual(
-        expect.arrayContaining(['read_messages', 'subscribe_channel', 'unsubscribe_channel', 'list_channels'])
+        ['discover', 'send_message', 'search_sessions', 'read_session', 'board_read', 'board_inbox', 'board_post', 'board_follow', 'board_label']
       );
-      const readMessagesTool = listed.tools.find((t) => t.name === 'read_messages');
+      const readMessagesTool = listed.tools.find((t) => t.name === 'board_inbox');
       expect(readMessagesTool?.annotations?.readOnlyHint).toBe(false);
-      expect(listed.tools.find(t => t.name === 'inspect_channel')?.annotations?.readOnlyHint).toBe(true);
+      expect(listed.tools.find(t => t.name === 'board_read')?.annotations?.readOnlyHint).toBe(true);
 
       const wsBoard = workstreamChannelId(IDS.wsA);
       const subRes = await callWithCaller(
         client,
-        'subscribe_channel',
-        { channel: wsBoard, delivery: 'passive', topic: 'Auth board' },
+        'board_follow',
+        { channel: wsBoard, delivery: 'passive' },
         IDS.agentA2
       );
       expect(subRes.isError).toBeFalsy();
 
       const postRes = await callWithCaller(
         client,
-        'send_message',
-        { to: wsBoard, body: 'API contract frozen.' },
+        'board_post',
+        { channel: wsBoard, body: 'API contract frozen.' },
         IDS.agentA1
       );
       expect(postRes.isError).toBeFalsy();
 
       const readRes = await callWithCaller(
         client,
-        'read_messages',
-        { target: wsBoard },
+        'board_inbox',
+        { channel: wsBoard },
         IDS.agentA2
       );
       const readData = readRes.structuredContent as { messages: Array<{ body: string }> };
       expect(readData.messages).toHaveLength(1);
       expect(readData.messages[0]?.body).toBe('API contract frozen.');
 
-      const listRes = await callWithCaller(client, 'list_channels', {}, IDS.agentA1);
-      const listData = listRes.structuredContent as { channels: Array<{ id: string }> };
-      expect(listData.channels.map((c) => c.id)).toContain(wsBoard);
+      const listRes = await callWithCaller(client, 'board_read', {}, IDS.agentA1);
+      const listData = listRes.structuredContent as { channels: Array<{ channel: string }> };
+      expect(listData.channels.map((c) => c.channel)).toContain(wsBoard);
 
       const unsubRes = await callWithCaller(
         client,
-        'unsubscribe_channel',
-        { channel: wsBoard },
+        'board_follow',
+        { channel: wsBoard, delivery: 'off' },
         IDS.agentA2
       );
-      const unsubData = unsubRes.structuredContent as { removed: boolean };
-      expect(unsubData.removed).toBe(true);
+      expect(unsubRes.structuredContent).toEqual({ delivery: 'off' });
 
       // Failed 1:1 DM returns isError: true over MCP
       gw.postMessage = async () => {

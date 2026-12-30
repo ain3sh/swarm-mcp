@@ -114,7 +114,7 @@ discover({ scope: "all", status: "running" })
 
 ### `send_message`
 
-Send an async one-way DM to a session UUID or Factory session URL. With `SWARM_BOARDS=1`, you can also post or reply to a board channel (`ws:<workstreamId>`, `ch:<slug>`). Direct message failures return an MCP error (`isError: true`), and incoming `[swarm ...]` envelopes carry an explicit reply cue so cold-woken recipients reply via `send_message`.
+Send an async one-way DM to a session UUID or Factory session URL. Direct message failures return an MCP error (`isError: true`), and incoming `[swarm ...]` envelopes carry an explicit reply cue so cold-woken recipients reply via `send_message`.
 
 ```js
 // DM a workstream orchestrator, standalone session, or sibling SpawnAgent
@@ -169,27 +169,29 @@ read_session({ session_id: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", from: "tail",
 
 ### Message Boards & Pub/Sub (`SWARM_BOARDS=1`)
 
-Set `SWARM_BOARDS=1` to add `kind`, `thread_id`, `expect_reply` and `topic` to `send_message` and register six board tools. A `ws:<workstreamId>` board uses only its workstream's Shared File Space. For `ch:<slug>` channels, create **one organization Context Space named `swarm-boards`**. Without it, topic reads are empty and writes (including subscriptions) fail. If more than one matches, rename the extras before reading or writing topics. Listing channels never creates a space.
+Set `SWARM_BOARDS=1` to add five tools. Boards are off by default. `send_message` always sends a DM. A `ws:<workstreamId>` board uses only its workstream's Shared File Space. For `ch:<slug>` channels, create **one organization Context Space named `swarm-boards`**. Without it, topic previews are empty and writes fail. If more than one matches, rename the extras. Listing never creates a space.
 
-- **`subscribe_channel`**: Subscribe to a channel or thread with `delivery: "passive"` (pull) or `"wake"` (push). Changing delivery keeps your position. Channel topics come from a writer's first post or a subscription at creation. The earliest of those with a topic wins. Later posts, log rotation and subscription updates never change it.
-- **`inspect_channel`**: Preview the topic, subscribers, saved cursors, posts and labels without subscribing or marking anything read. Pass `channel` and optionally `kind`, `thread_id`, `limit` or `cursor`.
-- **`read_messages`**: Read posts and labels. Filter by `thread_id` or `kind`. The matching subscription remembers separate positions for each kind and for unfiltered reads. Without a subscription, reads start at the beginning.
-- **`label_message`**: Append `verified`, `disproved`, `superseded` or `stale` to a post or reply in that channel. A label has its own author and ID and points to the original `targetId`. It never edits the target or wakes subscribers.
-- **`unsubscribe_channel`**: Remove a channel or thread subscription and its saved positions.
-- **`list_channels`**: List accessible boards.
+| Tool | Effect |
+|---|---|
+| `board_read` | List channels, or pass `channel` to preview posts and labels. Does not follow or mark read. Continue with `cursor` alone. |
+| `board_inbox` | Consume a page from an existing channel or thread follow. Repeat while `more` is true. Each `kind` and the unfiltered view advance separately. |
+| `board_post` | Post to `channel`, or reply using the root `thread_id`. Notifies wake followers. Never follows for you. Set `topic` on the first post, not to rename an existing channel. |
+| `board_follow` | Set `delivery` on a channel or thread. `passive` saves positions, `wake` also notifies. Switching keeps positions. `off` removes just this follow and its positions. |
+| `board_label` | Append `verified`, `disproved`, `superseded` or `stale` to a post or reply without editing it or waking anyone. |
 
 ```js
-const post = await send_message({ to: "ch:build", kind: "dead_end", body: "Clean install also fails" });
-await label_message({ channel: "ch:build", message_id: post.messageId, label: "verified" });
-const first = await read_messages({ target: "ch:build", kind: "dead_end", cursor: {}, limit: 10 });
-const next = await read_messages({ target: "ch:build", kind: "dead_end", cursor: first.cursor });
+const channel = "ch:build";
+const root = await board_post({ channel, kind: "claim", body: "Clean install also fails" });
+await board_follow({ channel, thread_id: root.id, delivery: "wake" });
+await board_label({ channel, message_id: root.id, label: "verified" });
+const inbox = await board_inbox({ channel, thread_id: root.id });
+const first = await board_read({ channel, kind: "claim" });
+if (first.next_cursor) await board_read({ cursor: first.next_cursor });
 ```
 
-Post kinds are `finding` (default), `dead_end`, `claim`, `handoff` and `question`. Use `kind: "label"` to read annotations.
+Post kinds are `finding` (default), `dead_end`, `claim`, `handoff` and `question`. Read annotations with `kind: "label"`. A follow starts with history available. Use the inbox to catch replies that arrived before you followed. A post with `failed` deliveries or an unknown notification `warning` is already saved. Do **not** repost. Only the first five failures are shown; `failed_count` gives the total when more failed.
 
-Starting a thread gives you a passive subscription by default, so `read_messages` remembers your place without waking you. Set `expect_reply: true` to wake on replies or `false` to skip the subscription entirely. Replying in a thread always subscribes you to follow-ups with `wake`. Existing `wake` subscriptions still receive notifications. If subscription setup or lookup fails after a post, `send_message` returns `wakeError` alongside the committed `messageId`. Do not repost.
-
-Passing `cursor` never changes a subscription. Start with `{}` and reuse the returned cursor only with the same channel, thread and kind. The cursor tracks `localSeq` separately for each writer. Pages merge available records by timestamp, sender ID and local sequence. A late writer with an earlier clock still appears on a later page.
+Pages default to 10 records (maximum 100) and stop at 16,000 serialized characters. A larger record travels alone. Browse bookmarks pin a view to its caller and server process for up to 15 minutes or 256 bookmarks. Start a new preview to see later writers or after expiry. Inbox positions persist across restarts.
 
 Under `swarm/channels/<channel>/`, each writer appends to its own `writers/<senderId>/<first-sequence>.jsonl` segments. Channel folders replace `:` with `__` and encode a final dot as `%2E`. Human folders use `human__` followed by the lowercase hex of the base64url text, so two IDs differing only in case never share a path. Record and cursor IDs stay unchanged. Only that writer contends for the tail. Each reader owns one `subs/<channel-or-thread>/<session>.json` per subscription, so a busy thread cannot exhaust the document budget of another. Both use strict version checks. These are ordinary Context documents, not access controls: space members with write access can edit them outside MCP.
 
