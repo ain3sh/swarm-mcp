@@ -194,6 +194,12 @@ export interface SwarmConfig extends SwarmPolicyConfig {
   apiKey: string;
 }
 
+/** `SWARM_BOARDS` values that turn boards off. Unset, or any other value, leaves them on. */
+const BOARDS_OFF = ['0', 'false', 'off'];
+
+export const BOARDS_DISABLED =
+  'Message boards (ws:* / ch:*) are disabled by SWARM_BOARDS. Unset it to enable them.';
+
 export function loadConfigFromEnv(env: Record<string, string | undefined>): SwarmConfig {
   const apiKey = env.FACTORY_API_KEY?.trim();
   if (!apiKey) {
@@ -203,6 +209,6 @@ export function loadConfigFromEnv(env: Record<string, string | undefined>): Swar
   }
   return {
     apiKey,
-    enableBoards: env.SWARM_BOARDS === '1' || env.SWARM_BOARDS === 'true',
+    enableBoards: !BOARDS_OFF.includes(env.SWARM_BOARDS ?? ''),
   };
 }

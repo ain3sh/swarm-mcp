@@ -1,9 +1,10 @@
-import type {
-  PolicyAction,
-  PolicyDecision,
-  PolicyTarget,
-  SessionIdentity,
-  SwarmPolicyConfig,
+import {
+  BOARDS_DISABLED,
+  type PolicyAction,
+  type PolicyDecision,
+  type PolicyTarget,
+  type SessionIdentity,
+  type SwarmPolicyConfig,
 } from './types.js';
 
 function deny(reason: string): PolicyDecision {
@@ -96,9 +97,7 @@ export function authorize(
 
   // Board / channel primitives (`ws:*` and `ch:*`).
   if (!config.enableBoards) {
-    return deny(
-      'Message boards (ws:* / ch:*) are disabled in this configuration (set SWARM_BOARDS=1 to enable).'
-    );
+    return deny(BOARDS_DISABLED);
   }
 
   if (target.kind === 'ws') {
