@@ -7,8 +7,17 @@ export interface BrowsePage extends Omit<BoardPage, 'cursor'> {
   snapshot: NonNullable<AgentWindow['snapshot']>;
 }
 
-type Channel = { channel: string; topic?: string };
-type View = BrowsePage | { channels: Channel[]; limit: number };
+export interface ListedChannel {
+  channel: string;
+  topic?: string;
+  spaceId: string;
+}
+
+type View = BrowsePage | { channels: ListedChannel[]; limit: number };
+
+export function projectChannel({ channel, topic }: ListedChannel) {
+  return { channel, ...(topic && { topic }) };
+}
 
 export function project(row: BoardRecord) {
   return {

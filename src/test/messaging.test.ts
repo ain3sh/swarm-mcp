@@ -264,6 +264,50 @@ describe('SwarmMessagingService', () => {
     expect([...gw.docs.values()]).toEqual(snapshot);
   });
 
+  it.each(['withdrawn', 'replaced', 'ambiguous'] as const)(
+    'rejects a channel-list bookmark while its organization space is %s, then resumes the same page in order',
+    async change => {
+      const { svc, gw } = setup();
+      const callerId = IDS.wsA;
+      const org = { id: 'org', name: 'swarm-boards', accessScope: 'organization' } as const;
+      gw.spaces.set(org.id, org);
+      for (const channel of ['ch:alpha', 'ch:beta', workstreamChannelId(callerId), 'ch:gamma']) {
+        await svc.post({ callerId, channel, body: 'Ready', topic: `About ${channel}` });
+      }
+      const list = async (args: Parameters<typeof svc.browse>[1]) => {
+        const page = await svc.browse(callerId, args);
+        if (!('channels' in page)) throw new Error('Expected a channel list');
+        return page;
+      };
+      const all = (await list({})).channels;
+      expect(all).toHaveLength(4);
+      const first = await list({ limit: 1 });
+      expect(first.channels).toEqual(all.slice(0, 1));
+      const cursor = first.next_cursor;
+      if (!cursor) throw new Error('Missing bookmark');
+
+      if (change !== 'ambiguous') gw.spaces.delete(org.id);
+      if (change !== 'withdrawn') gw.spaces.set('other', { ...org, id: 'other' });
+      const docs = structuredClone([...gw.docs.values()]);
+      await expect(list({ cursor })).rejects.toThrow(
+        change === 'ambiguous' ? /Multiple organization spaces/ : /without cursor/
+      );
+      if (change !== 'ambiguous') {
+        expect((await list({})).channels).toEqual(all.filter(item => item.channel.startsWith('ws:')));
+      }
+      expect([...gw.docs.values()]).toEqual(docs);
+
+      gw.spaces.delete('other');
+      gw.spaces.set(org.id, org);
+      const rest: typeof all = [];
+      for (let next: string | undefined = cursor; next;) {
+        const page = await list({ cursor: next });
+        rest.push(...page.channels);
+        next = page.next_cursor;
+      }
+      expect(rest).toEqual(all.slice(1));
+    }
+  );
   it('keeps human writers separate, verifies wake recipients and reports failures after persistence', async () => {
     const { gw, svc, boardStore } = setup();
     const channel = workstreamChannelId(IDS.wsA);

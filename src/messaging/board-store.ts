@@ -522,15 +522,24 @@ export class ContextSpaceBoardStore {
     return results.flat();
   }
 
-  async list(workstreamIds: string[] = [], includeTopics = true) {
+  /** Every listed channel with the space it was read from, in `list` order. */
+  async index(workstreamIds: string[] = [], includeTopics = true) {
+    const read = async (spaceId: string, prefix: string) =>
+      (await this.channels(spaceId, prefix)).map(channel => ({ channel, spaceId }));
     const results = await Promise.all(workstreamIds.map(async id => {
       const channel = requireChannel(workstreamChannelId(id));
       const spaceId = await this.workstreamSpace(id);
-      return spaceId ? this.channels(spaceId, pathFor(channel.id)) : [];
+      return spaceId ? read(spaceId, pathFor(channel.id)) : [];
     }));
     const org = includeTopics && await this.topicSpace();
-    if (org) results.push(await this.channels(org, CHANNEL_PREFIX));
-    return results.flat().sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
+    if (org) results.push(await read(org, CHANNEL_PREFIX));
+    return results.flat().sort((a, b) =>
+      b.channel.createdAt - a.channel.createdAt || a.channel.id.localeCompare(b.channel.id)
+    );
+  }
+
+  async list(workstreamIds?: string[], includeTopics?: boolean) {
+    return (await this.index(workstreamIds, includeTopics)).map(entry => entry.channel);
   }
 
   private async channels(spaceId: string, prefix: string): Promise<ChannelRecord[]> {

@@ -13,7 +13,9 @@ import {
   type SessionIdentity,
   type SwarmPolicyConfig,
 } from '../core/types.js';
-import { Bookmarks, pageSize, project, type BrowsePage } from './board-pages.js';
+import {
+  Bookmarks, pageSize, project, projectChannel, type BrowsePage, type ListedChannel,
+} from './board-pages.js';
 import { prepareAttachments } from './attachments.js';
 import { requireChannel, type BoardPage, type ContextSpaceBoardStore } from './board-store.js';
 import type { DeliverySink } from './envelope.js';
@@ -117,27 +119,38 @@ export class SwarmMessagingService {
 
   private readonly bookmarks = new Bookmarks();
 
+  /** A bookmark resumes only against the space it was read from. */
+  private async sameSource(channel: ParsedChannel, spaceId: string) {
+    const board = await this.boardStore.resolve(channel);
+    if (board?.spaceId !== spaceId) throw new Error('Board changed. Start this view again without cursor.');
+    return board;
+  }
+
   async browse(callerId: string, input: Omit<BoardPage, 'channel' | 'cursor'> & { channel?: string; cursor?: string }) {
     const view = input.cursor ? this.bookmarks.get(callerId, input.cursor) : input;
     const caller = await this.boardCaller(callerId);
     const next = randomUUID();
     if (!('channel' in view) || !view.channel) {
-      const channels = 'channels' in view ? view.channels : (await this.listChannels(caller))
-        .map(({ id, topic }) => ({ channel: id, ...(topic && { topic }) }));
-      for (const item of channels) this.authorizeBoard(caller, requireChannel(item.channel), 'read');
+      const resumed = 'channels' in view;
+      const channels = resumed ? view.channels : await this.listChannels(caller);
+      // Every topic is read from one space; a workstream channel from its own.
+      const sources = new Map(channels.map(item => {
+        const channel = this.authorizeBoard(caller, requireChannel(item.channel), 'read');
+        return [channel.kind === 'ch' ? 'ch' : channel.id, [channel, item.spaceId]] as const;
+      }));
+      if (resumed) await Promise.all(Array.from(sources.values(), source => this.sameSource(...source)));
       const limit = view.limit ?? 10;
-      const count = pageSize(channels, limit, 'channels', next);
+      const count = pageSize(channels, limit, 'channels', next, projectChannel);
       return {
-        channels: channels.slice(0, count),
+        channels: channels.slice(0, count).map(projectChannel),
         ...(count < channels.length && this.bookmarks.save(callerId, { channels: channels.slice(count), limit }, next)),
       };
     }
 
     const channel = this.authorizeBoard(caller, requireChannel(view.channel), 'read');
-    const board = await this.boardStore.resolve(channel);
-    if ('snapshot' in view && board?.spaceId !== view.spaceId) {
-      throw new Error('Board changed. Start this view again without cursor.');
-    }
+    const board = 'snapshot' in view
+      ? await this.sameSource(channel, view.spaceId)
+      : await this.boardStore.resolve(channel);
     if (!board) return { messages: [] };
     const page: BrowsePage = 'snapshot' in view ? view : {
       ...input, spaceId: board.spaceId, channel: view.channel, limit: input.limit ?? 10, cursor: {}, snapshot: {},
@@ -180,12 +193,13 @@ export class SwarmMessagingService {
     return { delivery };
   }
 
-  private listChannels(caller: SessionIdentity) {
+  private async listChannels(caller: SessionIdentity): Promise<ListedChannel[]> {
     const includeTopics = canUseTopics(caller, this.policyConfig);
     const { workstreamId } = caller;
     const workstreams = workstreamId && authorize(caller, 'read', { kind: 'ws', workstreamId }, this.policyConfig).allowed
       ? [workstreamId] : [];
     if (!workstreams.length && !includeTopics) throw new Error('No board access for this session.');
-    return this.boardStore.list(workstreams, includeTopics);
+    return (await this.boardStore.index(workstreams, includeTopics))
+      .map(({ channel: { id, topic }, spaceId }) => ({ channel: id, spaceId, ...(topic && { topic }) }));
   }
 }
