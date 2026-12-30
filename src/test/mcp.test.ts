@@ -272,7 +272,7 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
     };
     const read = (args: Record<string, unknown>) => call(IDS.agentA2, 'read_messages', { target: channel, ...args });
     try {
-      await call(IDS.agentA2, 'subscribe_channel', { channel });
+      await call(IDS.agentA2, 'subscribe_channel', { channel, topic: 'Investigation' });
       const kinds = ['finding', 'dead_end', 'claim', 'handoff', 'question'];
       const ids: unknown[] = [];
       for (const kind of kinds) {
@@ -291,6 +291,21 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
         expect((await read({ kind })).messages).toMatchObject([{ id: ids[i], kind }]);
         expect((await read({ kind })).messages).toEqual([]);
       }
+      const snapshot = structuredClone([...gw.docs.values()]);
+      const inspect = (args: Record<string, unknown>) => call(IDS.agentA2, 'inspect_channel', { channel, ...args });
+      const first = await inspect({ thread_id: ids[0], limit: 1 });
+      expect(first.messages).toMatchObject([{ id: ids[0], kind: 'finding' }]);
+      expect(first.channel).toMatchObject({ id: channel, topic: 'Investigation' });
+      expect(first.subscribers).toContainEqual(expect.objectContaining({
+        sessionId: IDS.agentA2, delivery: 'passive', cursors: expect.objectContaining({ finding: { [IDS.agentA1]: 1 } }),
+      }));
+      const page = await inspect({ thread_id: ids[0], limit: 1, cursor: first.cursor });
+      expect(page.messages).toMatchObject([{ kind: 'label', label: 'verified', targetId: ids[0] }]);
+      expect((await inspect({ kind: 'label' })).messages).toHaveLength(labels.length);
+      for (const caller of [IDS.wsB, IDS.taskOfA1]) {
+        expect((await callWithCaller(client, 'inspect_channel', { channel }, caller)).isError).toBe(true);
+      }
+      expect([...gw.docs.values()]).toEqual(snapshot);
       const annotations = (await read({ kind: 'label' })).messages;
       expect(annotations).toMatchObject(labels.map(label => ({ label, targetId: ids[0], senderId: IDS.wsA })));
       expect((await read({})).messages).toHaveLength(9);
@@ -321,6 +336,7 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
       );
       const readMessagesTool = listed.tools.find((t) => t.name === 'read_messages');
       expect(readMessagesTool?.annotations?.readOnlyHint).toBe(false);
+      expect(listed.tools.find(t => t.name === 'inspect_channel')?.annotations?.readOnlyHint).toBe(true);
 
       const wsBoard = workstreamChannelId(IDS.wsA);
       const subRes = await callWithCaller(

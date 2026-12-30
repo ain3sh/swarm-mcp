@@ -231,14 +231,18 @@ export class ContextSpaceBoardStore {
     return board;
   }
 
-  async postHuman(input: HumanPost) {
+  async requireHuman() {
     const actor = await this.gateway.getWhoami();
     if (actor.principalKind !== 'human' || !actor.userId?.trim()) {
-      throw new Error('Human credentials required to post as a person.');
+      throw new Error('Human credentials required for this board operation.');
     }
+    return actor.userId;
+  }
+
+  async postHuman(input: HumanPost) {
+    const writerId = humanWriterId(await this.requireHuman());
     const channel = requireChannel(input.channel);
     const board = await this.writable(channel);
-    const writerId = humanWriterId(actor.userId);
     const message = await this.appendMessage({
       ...board, senderId: writerId, senderLabel: 'human',
       kind: input.kind ?? 'finding', body: input.body, expectReply: false,
@@ -292,7 +296,7 @@ export class ContextSpaceBoardStore {
     const channel = requireChannel(input.channel);
     const board = await this.resolve(channel);
     const cursor = input.cursor ?? {};
-    if (!board) return { channelId: channel.id, messages: [], cursor, subscribers: [] };
+    if (!board) return { channelId: channel.id, channel: undefined, messages: [], cursor, subscribers: [] };
     const [page, subscribers, channels] = await Promise.all([
       this.page(board, input, cursor),
       this.subscribers(board, `${pathFor(channel.id)}subs/`),
