@@ -312,12 +312,27 @@ function normalizeRawSession(raw: Record<string, unknown>): RawSession {
   };
 }
 
-const contextHostSchema = z.object({ premBaseHostV2: z.string().url() });
+/**
+ * Factory's base-host contract: an HTTP(S) origin with an optional path prefix and no credentials,
+ * query or fragment. Trailing slashes are stripped so route paths append cleanly.
+ */
+const baseHostSchema = z.string().trim().transform((value, context) => {
+  const url = URL.canParse(value) ? new URL(value) : undefined;
+  if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password || /[?#]/.test(value)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Must be an HTTP(S) host without credentials, a query, or a fragment' });
+    return z.NEVER;
+  }
+  return value.replace(/\/+$/, '');
+});
+
+const contextHostSchema = z.object({ premBaseHostV2: baseHostSchema });
+
+type Principal = Awaited<ReturnType<FactoryGateway['getWhoami']>> & { contextBaseUrl: string };
 
 export class SdkFactoryGateway implements FactoryGateway {
   private readonly client: ReturnType<typeof createFactoryClient>;
   private readonly apiKey: string;
-  private contextBaseUrl: string | undefined;
+  private principal: Promise<Principal> | undefined;
 
   constructor(options: { apiKey: string }) {
     this.apiKey = options.apiKey;
@@ -327,23 +342,28 @@ export class SdkFactoryGateway implements FactoryGateway {
     });
   }
 
-  /** The hosted API does not serve `/api/context`; whoami names the organization's host that does. */
-  private async contextOpts(): Promise<{ apiKey: string; baseUrl: string }> {
-    if (this.contextBaseUrl === undefined) {
-      const host = contextHostSchema.safeParse(await this.getWhoami());
-      if (!host.success) throw new Error('Factory named no Context Spaces host for this organization.');
-      this.contextBaseUrl = host.data.premBaseHostV2.replace(/\/+$/, '');
-    }
-    return { apiKey: this.apiKey, baseUrl: this.contextBaseUrl };
+  /** One whoami lookup per process: shared while in flight, forgotten if it fails. */
+  getWhoami(): Promise<Principal> {
+    return (this.principal ??= this.discover().catch((err: unknown) => {
+      this.principal = undefined;
+      throw err;
+    }));
   }
 
-  async getWhoami() {
+  /** The hosted API does not serve `/api/context`; whoami names the organization's host that does. */
+  private async discover(): Promise<Principal> {
     const actor = await v0('getWhoami', getWhoami({
       client: this.client,
       headers: { 'X-Factory-Whoami-Extended': 'true' },
     }));
     if (!actor) throw new Error('Missing authenticated principal.');
-    return actor;
+    const host = contextHostSchema.safeParse(actor);
+    if (!host.success) throw new Error('Factory named no usable Context Spaces host for this organization.');
+    return { ...actor, contextBaseUrl: host.data.premBaseHostV2 };
+  }
+
+  private async contextOpts(): Promise<{ apiKey: string; baseUrl: string }> {
+    return { apiKey: this.apiKey, baseUrl: (await this.getWhoami()).contextBaseUrl };
   }
 
   async getSession(sessionId: string): Promise<RawSession | null> {
