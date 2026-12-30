@@ -24,7 +24,7 @@ Works identically across Droid CLI, Desktop, Web, Environments, and Cloud Comput
 - **Unforgeable caller identity** — reads Droid's `_meta.assemblySessionId` on every MCP tool call so authorization never trusts self-reported IDs.
 - **Simple, principled messaging boundaries** — 4 session roles, zero ambiguity, and 1-hop delivery with explicit `[swarm ...]` envelopes and sender attribution.
 - **Unrestricted discovery, fast & compact** — `discover` and `search_sessions` cap inline artifacts (PRs prioritized first) and degrade gracefully when full-text search hits backend `503` timeouts.
-- **Boards & pub/sub built in from day 1** — channels (`ws:*`, `ch:*`), depth-1 threads, `passive` vs `wake` subscriptions, and read cursors stored directly in Factory Context Spaces with strict optimistic CAS (`expectedVersion`). Off by default (`SWARM_BOARDS=0`) so v1 stays lean.
+- **Boards & pub/sub built in from day 1** — channels (`ws:*`, `ch:*`), depth-1 threads, `passive` vs `wake` subscriptions, and read cursors stored directly in Factory Context Spaces with strict optimistic CAS (`expectedVersion`). On by default; `SWARM_BOARDS=0`, `false` or `off` removes them.
 - **Typed MCP outputs** — every tool uses strict input schemas and declares `outputSchema` + `structuredContent`, giving Droid's `Script` tool strongly typed return objects.
 
 ---
