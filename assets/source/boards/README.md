@@ -29,7 +29,7 @@ The run also prints each beat's start time and whether the loop closes: the fram
 
 Every word on screen is in `scene/story.ts`: the workstream and channel names, the posts, the labels, the tool calls, the CLI commands, the header chips and the captions. Change it there and film again.
 
-Kinds, labels, delivery modes, tool names and CLI flags are swarm-mcp's own vocabulary. `src/test/visuals.test.ts` fails when a tool, kind, label or delivery mode drawn here is not one the server has, or when the `9 tools` chip is not the number of tools it lists. The CLI commands are not covered: check them against `swarm-mcp boards --help`.
+Kinds, labels, delivery modes, tool names and CLI flags are swarm-mcp's own vocabulary. `scene/story.test.ts` fails when a tool, kind, label or delivery mode drawn here is not one the server has, or when the `9 tools` chip is not the number of tools it lists. The repository's `npm test` runs it. The CLI commands are not covered: check them against `swarm-mcp boards --help`. The film writes a workstream's board as `ws:` plus its name so it can be read; a real one is `ws:<workstreamId>`.
 
 The rest of the scene:
 
@@ -56,4 +56,4 @@ npm run typecheck
 ## What it runs on
 
 - `skills/stageshow/` is Stageshow (MIT), cloned by `npm run kit` at commit `802057409787133703c56001080169e347305572` and ignored by git. The scene imports its `kit/`; `scripts/render.mjs` and `scripts/record.mjs`, which belong to this film, call its `scripts/film.mjs` and `scripts/browser.mjs`.
-- `scene/fonts/` holds Geist and Geist Mono under the SIL Open Font License (`scene/fonts/OFL.txt`).
+- `../fonts/` holds Geist and Geist Mono under the SIL Open Font License (`../fonts/OFL.txt`). The diagrams use the same files.

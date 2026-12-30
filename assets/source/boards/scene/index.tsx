@@ -22,8 +22,8 @@ import './boards.css'
 type Flags = { finding: boolean; claim: boolean; reply: boolean; label: boolean; human: boolean }
 
 export type S = {
+  /** The beat: which caption shows, and how many meter segments are on */
   caption: number
-  meter: number
   /** 0 is the workstream board, 1 is ch:build */
   tab: number
   /** Which call is named beside its caller */
@@ -55,7 +55,7 @@ const NONE: Flags = { finding: false, claim: false, reply: false, label: false, 
 const ALL: Flags = { finding: true, claim: true, reply: true, label: true, human: true }
 
 const START: S = {
-  caption: 0, meter: 0, tab: 0, pill: '', spark: '', follows: 0, spelled: true, woken: false, unread: 0,
+  caption: 0, tab: 0, pill: '', spark: '', follows: 0, spelled: true, woken: false, unread: 0,
   map: NONE, feed: NONE, pulse: { ws: 0, ch: 0, quiet: 0 },
   term: false, typing: false, ran: false, clear: false, cmd2: '', cmd3: '',
 }
@@ -63,7 +63,7 @@ const START: S = {
 // The frame that tells it alone: both boards used, the thread with its reply
 // and label, both follows with what they did, and the person's post
 const POSTER: S = {
-  ...START, caption: 7, meter: 7, tab: 1, follows: 2, spelled: false, woken: true, unread: 2, map: ALL, feed: ALL,
+  ...START, caption: 7, tab: 1, follows: 2, spelled: false, woken: true, unread: 2, map: ALL, feed: ALL,
   term: true, ran: true, cmd2: CLI.post[0], cmd3: CLI.post[1],
 }
 
@@ -81,7 +81,7 @@ async function script(a: Act<S>) {
   // 1. A workstream board. The spark climbs the agent's stem to the rail;
   // the pulse it sets off runs to the workstream's walls and stops
   a.mark('ws')
-  a.put({ caption: 1, meter: 1, pill: 'finding' })
+  a.put({ caption: 1, pill: 'finding' })
   await a.wait(300)
   a.put({ spark: 'finding' })
   await a.wait(560)
@@ -92,7 +92,7 @@ async function script(a: Act<S>) {
 
   // 2. A topic channel. The board pane changes tab as the call is named
   a.mark('ch')
-  a.put({ caption: 2, meter: 2, tab: 1, pill: 'claim' })
+  a.put({ caption: 2, tab: 1, pill: 'claim' })
   await a.wait(320)
   a.put({ spark: 'claim' })
   await a.wait(560)
@@ -103,14 +103,14 @@ async function script(a: Act<S>) {
 
   // 3. Two follows, one of each kind
   a.mark('follow')
-  a.put({ caption: 3, meter: 3, pill: 'follow', follows: 1 })
+  a.put({ caption: 3, pill: 'follow', follows: 1 })
   await a.wait(260)
   a.put({ follows: 2 })
   await a.wait(1200)
 
   // 4. A reply, one level under the claim
   a.mark('reply')
-  a.put({ caption: 4, meter: 4, pill: 'reply', spelled: false })
+  a.put({ caption: 4, pill: 'reply', spelled: false })
   await a.wait(280)
   a.put({ spark: 'reply' })
   await a.wait(620)
@@ -122,7 +122,7 @@ async function script(a: Act<S>) {
   a.put({ unread: 1 })
   await a.wait(250)
   a.mark('wake')
-  a.put({ caption: 5, meter: 5, pill: '' })
+  a.put({ caption: 5, pill: '' })
   await a.wait(120)
   a.put({ spark: 'dive' })
   await a.wait(360)
@@ -131,7 +131,7 @@ async function script(a: Act<S>) {
 
   // 6. A label. It travels as the posts did, and then nothing pulses
   a.mark('label')
-  a.put({ caption: 6, meter: 6, pill: 'label' })
+  a.put({ caption: 6, pill: 'label' })
   await a.wait(280)
   a.put({ spark: 'label' })
   await a.wait(680)
@@ -142,7 +142,7 @@ async function script(a: Act<S>) {
 
   // 7. A person. The terminal has already read the channel; now it posts
   a.mark('cli')
-  a.put({ caption: 7, meter: 7, term: true })
+  a.put({ caption: 7, term: true })
   await a.wait(300)
   a.put({ typing: true })
   await a.type('cmd2', CLI.post[0], TYPE)
@@ -161,7 +161,7 @@ async function script(a: Act<S>) {
   // loop added in one fade. ch:build resets once it is the hidden tab
   a.mark('seam')
   await a.snap((s) => ({ feed: { ...s.feed, finding: false } }), 'feed-ws')
-  a.put({ caption: 0, meter: 0, tab: 0, term: false, clear: true, follows: 0, woken: false, map: NONE })
+  a.put({ caption: 0, tab: 0, term: false, clear: true, follows: 0, woken: false, map: NONE })
   await a.wait(520)
   await a.snap({ feed: NONE, spelled: true, unread: 0, pulse: { ws: 0, ch: 0, quiet: 0 }, ran: false, clear: false, cmd2: '', cmd3: '' })
   await a.wait(100)
@@ -211,7 +211,7 @@ export default function SwarmBoards() {
               </Swap>
               <span className="bd-meter" aria-hidden>
                 {BEAT_MS.map((ms, i) => (
-                  <span key={i} className="bd-seg" data-on={i < s.meter || undefined} data-now={i === s.meter - 1 || undefined} style={{ ['--d' as string]: `${ms}ms`, ['--i' as string]: i }}>
+                  <span key={i} className="bd-seg" data-on={i < s.caption || undefined} data-now={i === s.caption - 1 || undefined} style={{ ['--d' as string]: `${ms}ms`, ['--i' as string]: i, ['--n' as string]: BEAT_MS.length }}>
                     <i />
                   </span>
                 ))}

@@ -1,7 +1,7 @@
 import { Bell, BellOff, Bookmark, Lock } from 'lucide-react'
 import { Count } from '../skills/stageshow/kit'
 import type { S } from './index'
-import { CALLS, CAST, CHANNEL, FOLLOW, WAKE_ENVELOPE, WORKSTREAMS } from './story'
+import { CALLS, CAST, CHANNEL, FOLLOW, WAKE_ENVELOPE, WORKSTREAMS, wsBoard } from './story'
 
 // The swarm, drawn in stage pixels. A board is a rail and a post is a bead on
 // it. A workstream's rail ends at its walls; the channel's rail runs past
@@ -111,7 +111,7 @@ export function SwarmMap({ s }: { s: S }) {
       </svg>
       {BOXES.map((b, i) => (
         <span key={b.x} className="bd-wsname" style={{ left: b.x + 38, top: b.y - 7 }}>
-          ws:{WORKSTREAMS[i]}
+          {wsBoard(WORKSTREAMS[i])}
         </span>
       ))}
 
@@ -173,6 +173,8 @@ export function SwarmMap({ s }: { s: S }) {
 
       {/* Who a pulse reaches. In a workstream: everyone on its rail. On the
           channel: the stems it passes, and the sessions that follow it */}
+      {/* A workstream's ring is drawn at the session, a stem's length off the
+          rail, so it is timed as if the pulse slowed to half speed to get there */}
       {s.pulse.ws > 0 && (
         <span key={`w${s.pulse.ws}`}>
           <Ping x={AT.tests.x} y={AT.tests.y} from={BEAD.wsNew} speed={SPEED.ws * 0.5} />

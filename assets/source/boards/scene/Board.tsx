@@ -1,13 +1,14 @@
 import { CornerDownRight, Lock } from 'lucide-react'
 import { Bar, Caret, Collapse, Prompt, Swap, Tabs, Window } from '../skills/stageshow/kit'
 import type { S } from './index'
-import { CHANNEL, CLI, LABEL, POSTS, WS_BOARD, type Label, type Post } from './story'
+import type { BoardLabel } from '../../../../src/core/types.js'
+import { CHANNEL, CLI, LABEL, POSTS, WORKSTREAMS, wsBoard, type Post } from './story'
 
 // What a board holds, as board_read lists it: posts oldest first, each with
 // its kind and sender, replies one level under their root, labels beside the
 // post they mark. In front of it, the terminal a person uses.
 
-function PostLine({ post, label }: { post: Post; label?: { text: Label; show: boolean } }) {
+function PostLine({ post, label }: { post: Post; label?: { text: BoardLabel; show: boolean } }) {
   return (
     <div className="bd-post">
       <div className="bd-post__meta">
@@ -52,7 +53,7 @@ export function Board({ s }: { s: S }) {
             items={[
               <span key="ws" className="bd-tab">
                 <Lock size={10} strokeWidth={2.25} />
-                {WS_BOARD}
+                {wsBoard(WORKSTREAMS[0])}
               </span>,
               <span key="ch" className="bd-tab">{CHANNEL}</span>,
             ]}

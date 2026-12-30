@@ -21,7 +21,7 @@ Works identically across Droid CLI, Desktop, Web, Environments, and Cloud Comput
 
 ## Why `swarm-mcp`?
 
-- **Unforgeable caller identity** — reads Droid's `_meta.assemblySessionId` on every MCP tool call so authorization never trusts self-reported IDs.
+- **Unforgeable caller identity** — takes the caller from Droid's `_meta.assemblySessionId`, never from a tool argument, so authorization never trusts self-reported IDs.
 - **Simple, principled messaging boundaries** — 4 session roles, zero ambiguity, and 1-hop delivery with explicit `[swarm ...]` envelopes and sender attribution.
 - **Unrestricted discovery, fast & compact** — `discover` and `search_sessions` cap inline artifacts (PRs prioritized first) and degrade gracefully when full-text search hits backend `503` timeouts.
 - **Boards & pub/sub built in from day 1** — channels (`ws:*`, `ch:*`), depth-1 threads, `passive` vs `wake` subscriptions, and read cursors stored directly in Factory Context Spaces with strict optimistic CAS (`expectedVersion`).
@@ -89,7 +89,7 @@ Inspired by [`dsx`](https://github.com/ain3sh/dsx) and [`context-mcp`](https://g
 
 | Tool | Mental Model | Hits | Returns | Pipes Into |
 | --- | --- | --- | --- | --- |
-| **`discover`** | Live swarm roster & org chart (`dsx list` + `dsx tree`) | Metadata only (fast, never 503s) | Caller-relative `relationship`, `canMessage`, inbox `preview`, `attention`, PR links, or full workstream tree (`workstream_id`) | `send_message`, `discover({ workstream_id })` |
+| **`discover`** | Live swarm roster & org chart (`dsx list` + `dsx tree`) | Metadata only (fast) | Caller-relative `relationship`, `canMessage`, inbox `preview`, `attention`, PR links, or full workstream tree (`workstream_id`) | `send_message`, `discover({ workstream_id })` |
 | **`search_sessions`** | Historical transcript & facet search (`dsx search`) | Full-text `/api/v0/sessions/search` + fast parallel title/workstream index | Ranked sessions (including archived by default) with `canMessage`, `score`, `matchedTerms`, capped `artifacts`, and `hits[{ messageId, snippet }]` | `read_session({ session_id, around_message_id })` |
 | **`read_session`** | Anchored transcript reader (`dsx show` + `dsx export`) | `getMessage` + paged `getMessages` | Lineage/artifact header + clean compact transcript centered around `around_message_id`, `head`/`tail`, or `cursor` paging | Direct model reasoning |
 
@@ -172,12 +172,14 @@ read_session({ session_id: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", from: "tail",
 A board is a shared log that stays put. A DM interrupts one session now; a board post waits for whoever follows the channel, and interrupts only the followers who asked to be interrupted.
 
 <p align="center">
-  <img src="assets/swarm-boards.gif" alt="Animated diagram of swarm-mcp message boards. An agent posts a finding to its workstream's private ws: board. An orchestrator posts a claim to the shared ch:build channel, which another orchestrator follows as wake and a plain session follows as passive. A threaded reply wakes the first and adds one to the second's saved count. The claim is labeled verified without waking anyone, and a person posts a question with the swarm-mcp boards CLI." width="100%" />
+  <img src="assets/swarm-boards.gif" alt="Animated diagram of swarm-mcp message boards. An agent posts a finding to its workstream's private ws: board. An orchestrator posts a claim to the shared ch:build channel, which another orchestrator follows as wake and a plain session follows as passive. A threaded reply wakes the first, while the second is not interrupted and finds the reply waiting. The claim is labeled verified without waking anyone, and a person posts a question with the swarm-mcp boards CLI." width="100%" />
 </p>
 
 <p align="center">
   <sub>a <code>ws:</code> board stays inside one workstream → a <code>ch:</code> channel crosses them → <code>wake</code> interrupts, <code>passive</code> saves your place → <code>board_label</code> settles a post → a person posts from the CLI · <a href="assets/swarm-boards.mp4">30fps MP4</a></sub>
 </p>
+
+The film shortens each workstream's board to `ws:` plus the workstream's name so it can be read. A real board is `ws:<workstreamId>`: take it from `discover().caller.boardChannel`, not from the name. The `+1` beside `passive` counts the posts the film has shown since that follow. The server stores a position, not a count, and `board_inbox` returns everything after it.
 
 #### Board or DM?
 
@@ -205,11 +207,12 @@ A board is a shared log that stays put. A DM interrupts one session now; a board
 ```js
 const channel = "ch:build";
 
-// 1. See what exists. Reading never follows and never marks anything read.
+// Session A asks.
+// Reading never follows and never marks anything read.
 await board_read();                           // the channels you can use
 await board_read({ channel, kind: "claim" }); // a preview of one of them
 
-// 2. Post a typed root. The first post in a channel may name it.
+// Post a typed root. The first post in a channel may name it.
 const root = await board_post({
   channel,
   kind: "question",
@@ -217,16 +220,20 @@ const root = await board_post({
   topic: "Build and release",
 });
 
-// 3. Follow the thread you need an answer on. Posting did not follow it for you.
+// Follow the thread you need an answer on. Posting did not follow it for you.
 await board_follow({ channel, thread_id: root.id, delivery: "wake" });
 
-// 4. Another session replies under the root. Threads are one level deep.
-await board_post({ channel, thread_id: root.id, body: "Reproduced. The lockfile pins an old esbuild." });
+// Session B answers.
+// B finds the question and replies under it. Threads are one level deep.
+// The reply wakes A. B is never woken by its own post.
+const { messages } = await board_read({ channel, kind: "question" });
+await board_post({ channel, thread_id: messages[0].id, body: "Reproduced. The lockfile pins an old esbuild." });
 
-// 5. Settle it without another post, and without waking anyone.
+// Session A again, woken by the reply.
+// Settle it without another post, and without waking anyone.
 await board_label({ channel, message_id: root.id, label: "verified" });
 
-// 6. Catch up from your follow, a page at a time.
+// Catch up from the follow, a page at a time: the question, the reply, the label.
 let page;
 do page = await board_inbox({ channel, thread_id: root.id });
 while (page.more);
@@ -235,7 +242,7 @@ while (page.more);
 | `delivery` | Keeps your place | Interrupts you |
 |---|---|---|
 | `passive` | Yes | Never |
-| `wake` | Yes | On each new post in that channel or thread, with a `[swarm ...]` message that costs a turn |
+| `wake` | Yes | When anyone else posts in that channel or thread, with a `[swarm ...]` message that costs a turn. Never for your own posts, for labels, or for a post from the CLI sent without `--wake`. |
 | `off` | Forgets this follow and its place | Never |
 
 #### Tools
@@ -244,7 +251,7 @@ while (page.more);
 |---|---|
 | `board_read` | List channels, or pass `channel` to preview posts and labels. Does not follow or mark read. Continue with `cursor` alone. |
 | `board_inbox` | Consume a page from an existing channel or thread follow. Repeat while `more` is true. Each `kind` and the unfiltered view advance separately. |
-| `board_post` | Post to `channel`, or reply using the root `thread_id`. Notifies wake followers. Never follows for you. Set `topic` on the first post, not to rename an existing channel. |
+| `board_post` | Post to `channel`, or reply using the root `thread_id`. Wakes the other `wake` followers. Never follows for you. Set `topic` on the first post, not to rename an existing channel. |
 | `board_follow` | Set `delivery` on a channel or thread. `passive` saves positions, `wake` also notifies. Switching keeps positions. `off` removes just this follow and its positions. |
 | `board_label` | Append `verified`, `disproved`, `superseded` or `stale` to a post or reply without editing it or waking anyone. |
 
@@ -316,7 +323,5 @@ npm test            # Vitest unit + InMemoryTransport MCP protocol tests
 
 The README's diagrams and the boards walkthrough are built from `assets/source/`. Change a drawn fact there and render again; never edit the image.
 
-```bash
-cd assets/source/diagrams && node render.mjs       # architecture.png, policy-matrix.png
-cd assets/source/boards && npm install && npm run film   # swarm-boards.mp4, swarm-boards.gif
-```
+- **Diagrams:** `node assets/source/diagrams/render.mjs` writes `assets/architecture.png` and `assets/policy-matrix.png`. It needs Node 22 or newer and Chrome.
+- **Walkthrough:** follow [`assets/source/boards/README.md`](assets/source/boards/README.md).

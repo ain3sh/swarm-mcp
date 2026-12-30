@@ -2,28 +2,14 @@ import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { PDFDocument } from 'pdf-lib';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 
 import { FactoryApiError } from '../core/gateway.js';
 import { workstreamChannelId } from '../core/types.js';
-import { createSwarmMcpServer } from '../mcp/server.js';
-import { buildStandardFixture, IDS } from './fixture.js';
-
-async function connectTestClient() {
-  const gw = buildStandardFixture();
-  const runtime = createSwarmMcpServer({
-    config: { apiKey: 'fk-test' },
-    gateway: gw,
-  });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: 'test-droid', version: '1.0.0' });
-  await Promise.all([runtime.server.connect(serverTransport), client.connect(clientTransport)]);
-  return { client, gw, boardStore: runtime.boardStore, close: async () => Promise.all([client.close(), runtime.server.close()]) };
-}
+import { connectTestClient, IDS } from './fixture.js';
 
 function callWithCaller(
   client: Client,

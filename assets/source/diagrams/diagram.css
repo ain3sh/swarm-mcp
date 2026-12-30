@@ -1,6 +1,6 @@
 /* Shared look for the README diagrams: dark ground, orange accent, Geist + Geist Mono. */
-@font-face { font-family: "Geist"; src: url("fonts/Geist.ttf") format("truetype"); font-weight: 100 900; font-display: block; }
-@font-face { font-family: "Geist Mono"; src: url("fonts/GeistMono.ttf") format("truetype"); font-weight: 100 900; font-display: block; }
+@font-face { font-family: "Geist"; src: url("../fonts/Geist.ttf") format("truetype"); font-weight: 100 900; font-display: block; }
+@font-face { font-family: "Geist Mono"; src: url("../fonts/GeistMono.ttf") format("truetype"); font-weight: 100 900; font-display: block; }
 
 :root {
   --bg: #090807; --well: #0c0b0a; --inset: #100e0d; --panel: #151311; --chip: #1d1a18;

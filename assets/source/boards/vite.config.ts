@@ -4,6 +4,7 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   plugins: [react()],
   build: { target: 'es2022' },
-  server: { host: '127.0.0.1' },
+  // The fonts are shared with the diagrams, one folder up
+  server: { host: '127.0.0.1', fs: { allow: ['..'] } },
   resolve: { dedupe: ['react', 'react-dom'] },
 })

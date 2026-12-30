@@ -2,14 +2,14 @@
 
 @font-face {
   font-family: 'Geist';
-  src: url('./fonts/Geist.ttf') format('truetype');
+  src: url('../../fonts/Geist.ttf') format('truetype');
   font-weight: 100 900;
   font-display: block;
 }
 
 @font-face {
   font-family: 'Geist Mono';
-  src: url('./fonts/GeistMono.ttf') format('truetype');
+  src: url('../../fonts/GeistMono.ttf') format('truetype');
   font-weight: 100 900;
   font-display: block;
 }
@@ -176,7 +176,7 @@
     background: var(--bd-mid);
     transform: scaleX(0);
     transform-origin: 0 50%;
-    transition: transform 0.26s var(--bd-travel) calc((6 - var(--i)) * 35ms), background-color 0.3s ease;
+    transition: transform 0.26s var(--bd-travel) calc((var(--n) - 1 - var(--i)) * 35ms), background-color 0.3s ease;
   }
 
   .bd-seg[data-on] i {

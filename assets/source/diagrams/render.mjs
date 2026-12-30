@@ -4,7 +4,7 @@
 //   node render.mjs                 # every view
 //   node render.mjs architecture    # one view
 //
-// Needs Node 22+ and Chrome (set CHROME to its path if it is not /usr/bin/google-chrome).
+// Needs Node 22+ and Chrome (set CHROME_PATH to its path if it is not /usr/bin/google-chrome).
 // The render fails if a font is missing or any label overflows its box.
 import { spawn } from 'node:child_process';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
@@ -44,7 +44,7 @@ const inspect = async () => {
 };
 
 const profile = await mkdtemp(join(here, '.chrome-'));
-const chrome = spawn(process.env.CHROME ?? '/usr/bin/google-chrome', [
+const chrome = spawn(process.env.CHROME_PATH ?? '/usr/bin/google-chrome', [
   '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
   '--no-first-run', '--hide-scrollbars', '--disable-gpu', '--force-color-profile=srgb', 'about:blank',
 ], { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -57,6 +57,7 @@ try {
       const match = /DevTools listening on (ws:\/\/\S+)/.exec(log);
       if (match) resolve(match[1]);
     });
+    chrome.once('error', (error) => reject(new Error(`Chrome did not start: ${error.message}`)));
     chrome.once('exit', (code) => reject(new Error(`Chrome exited (${code}) before opening DevTools:\n${log}`)));
   });
 
@@ -115,7 +116,10 @@ try {
   socket.close();
   if (failed) process.exitCode = 1;
 } finally {
-  chrome.kill();
-  await new Promise((resolve) => chrome.once('exit', resolve));
+  // 'exit' fires once: waiting for it after Chrome is gone, or never started, would hang
+  if (chrome.pid !== undefined && chrome.exitCode === null && chrome.signalCode === null) {
+    chrome.kill();
+    await new Promise((resolve) => chrome.once('exit', resolve));
+  }
   await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }

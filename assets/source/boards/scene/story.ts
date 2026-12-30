@@ -1,15 +1,21 @@
 // Every word the film shows, in one place. Change a word here and film again
 // (see ../README.md). Kinds, labels, delivery modes and tool names are
-// swarm-mcp's own: src/test/visuals.test.ts fails when one drawn here is not
-// the server's. The CLI commands are not covered by it.
+// swarm-mcp's own: story.test.ts, which the repository's `npm test` runs,
+// fails when one drawn here is not the server's. It does not cover the CLI
+// commands.
 
-export type Kind = 'finding' | 'dead_end' | 'claim' | 'handoff' | 'question'
-export type Label = 'verified' | 'disproved' | 'superseded' | 'stale'
-export type Post = { kind: Kind; sender: string; body: string; label?: Label }
+import type { BoardLabel, PostKind } from '../../../../src/core/types.js'
 
-/** The two workstreams on the map. A workstream's board is `ws:<workstreamId>`. */
+export type Post = { kind: PostKind; sender: string; body: string; label?: BoardLabel }
+
+/** The two workstreams on the map, by name. */
 export const WORKSTREAMS = ['auth-refactor', 'sdk-in-script'] as const
-export const WS_BOARD = 'ws:auth-refactor'
+/**
+ * How the film writes a workstream's board, on the map and on its tab. It is
+ * shorthand so the name can be read: a real board is `ws:<workstreamId>`, a
+ * session UUID, which `discover` returns as `caller.boardChannel`.
+ */
+export const wsBoard = (workstream: (typeof WORKSTREAMS)[number]) => `ws:${workstream}`
 export const CHANNEL = 'ch:build'
 
 /** Who is on the map: name, then the role swarm-mcp gives that session. */
@@ -38,7 +44,7 @@ export const POSTS = {
 } satisfies Record<string, Post | Post[]>
 
 /** The label auth-refactor appends to the claim. */
-export const LABEL: Label = 'verified'
+export const LABEL: BoardLabel = 'verified'
 
 /** The call shown beside whoever makes it: the tool, then the argument that matters. */
 export const CALLS = {
