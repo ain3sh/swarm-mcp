@@ -1,150 +1,138 @@
-import { describe, expect, it } from 'vitest';
+import { randomUUID } from 'node:crypto';
+
+import { describe, expect, it, vi } from 'vitest';
 
 import { topicChannelId, workstreamChannelId } from '../core/types.js';
-import {
-  ContextSpaceBoardStore,
-  MemoryBoardStore,
-  resolveEffectiveSubscribers,
-  type BoardStore,
-} from '../messaging/board-store.js';
-import { FakeFactoryGateway, IDS } from './fixture.js';
+import { ContextSpaceBoardStore, resolveEffectiveSubscribers } from '../messaging/board-store.js';
+import { FakeFactoryGateway, IDS, makeOrchestrator } from './fixture.js';
 
-function runBoardStoreSuite(name: string, makeStore: () => { store: BoardStore; gw?: FakeFactoryGateway }) {
-  describe(name, () => {
-    it('appends messages with monotonic seq, supports threads of depth 1, and rejects nested threads', async () => {
-      const { store } = makeStore();
-      const ch = workstreamChannelId(IDS.wsA);
+const board = { channelId: workstreamChannelId(IDS.wsA), spaceId: 'space_ws_a' };
+const message = {
+  ...board, senderId: IDS.wsA, senderLabel: 'Lead', body: 'Kickoff', expectReply: true, kind: 'question' as const,
+};
+const reader = { ...board, sessionId: IDS.agentA1 };
 
-      const root = await store.appendMessage({
-        channelId: ch,
-        senderId: IDS.wsA,
-        senderLabel: 'orchestrator:Lead',
-        body: 'Kickoff: who owns OAuth?',
-        expectReply: true,
-        topic: 'Workstream A coordination',
-        spaceIdHint: 'space_ws_a',
-      });
-      expect(root.seq).toBe(1);
-
-      const reply = await store.appendMessage({
-        channelId: ch,
-        senderId: IDS.agentA1,
-        senderLabel: 'agent:Backend',
-        body: 'Taking OAuth backend.',
-        threadId: root.id,
-        expectReply: false,
-        spaceIdHint: 'space_ws_a',
-      });
-      expect(reply.seq).toBe(2);
-      expect(reply.threadId).toBe(root.id);
-
-      await expect(
-        store.appendMessage({
-          channelId: ch,
-          senderId: IDS.agentA2,
-          senderLabel: 'agent:Frontend',
-          body: 'Nested reply',
-          threadId: reply.id,
-          expectReply: false,
-          spaceIdHint: 'space_ws_a',
-        })
-      ).rejects.toThrow(/Cannot nest thread replies/);
-
-      const other = await store.appendMessage({
-        channelId: ch,
-        senderId: IDS.agentA2,
-        senderLabel: 'agent:Frontend',
-        body: 'Unrelated post',
-        expectReply: false,
-        spaceIdHint: 'space_ws_a',
-      });
-      expect(other.seq).toBe(3);
-
-      const threadMsgs = await store.readMessages({
-        channelId: ch,
-        threadId: root.id,
-        spaceIdHint: 'space_ws_a',
-      });
-      expect(threadMsgs.map((m) => m.id)).toEqual([root.id, reply.id]);
-
-      const afterFirst = await store.readMessages({
-        channelId: ch,
-        afterSeq: 1,
-        spaceIdHint: 'space_ws_a',
-      });
-      expect(afterFirst.map((m) => m.seq)).toEqual([2, 3]);
-    });
-
-    it('manages subscriptions, cursor advancement, and channel listing', async () => {
-      const { store } = makeStore();
-      const ch = topicChannelId('releases');
-
-      const sub = await store.upsertSubscription({
-        channelId: ch,
-        sessionId: IDS.wsA,
-        delivery: 'passive',
-        topic: 'Release coordination',
-      });
-      expect(sub.cursorSeq).toBe(0);
-
-      await store.advanceCursor(ch, IDS.wsA, 5);
-      await store.advanceCursor(ch, IDS.wsA, 3);
-      const updated = await store.getSubscription(ch, IDS.wsA);
-      expect(updated?.cursorSeq).toBe(5);
-
-      const channels = await store.listChannels();
-      expect(channels.some((c) => c.id === ch && c.topic === 'Release coordination')).toBe(true);
-
-      const removed = await store.removeSubscription(ch, IDS.wsA);
-      expect(removed).toBe(true);
-      expect(await store.getSubscription(ch, IDS.wsA)).toBeNull();
-    });
-  });
-}
-
-runBoardStoreSuite('MemoryBoardStore', () => ({ store: new MemoryBoardStore() }));
-runBoardStoreSuite('ContextSpaceBoardStore', () => {
-  const gw = new FakeFactoryGateway();
-  gw.spaces.set('space_ws_a', { id: 'space_ws_a', name: 'Workstream A Space' });
-  return { store: new ContextSpaceBoardStore(gw), gw };
-});
-
-describe('ContextSpaceBoardStore specifics', () => {
-  it('stores ws:* boards in workstream spaceIdHint and ch:* boards in org swarm-boards space', async () => {
-    const gw = new FakeFactoryGateway();
-    gw.spaces.set('space_ws_a', { id: 'space_ws_a', name: 'Workstream A Space' });
-    const store = new ContextSpaceBoardStore(gw);
-
-    await store.ensureChannel(workstreamChannelId(IDS.wsA), IDS.wsA, { spaceIdHint: 'space_ws_a' });
-    await store.ensureChannel(topicChannelId('ops'), IDS.wsA);
-
-    const wsDocs = await gw.listContextDocuments('space_ws_a');
-    expect(wsDocs.some((d) => d.path.includes(`ws__${IDS.wsA}`))).toBe(true);
-
-    const orgSpace = [...gw.spaces.values()].find((s) => s.name === 'swarm-boards');
-    expect(orgSpace).toBeDefined();
-    const orgDocs = await gw.listContextDocuments(orgSpace!.id);
-    expect(orgDocs.some((d) => d.path.includes('ch__ops'))).toBe(true);
+describe('ContextSpaceBoardStore', () => {
+  it('resolves roots beyond the first page, rejects nested replies and keeps replay independent of subscriptions', async () => {
+    const store = new ContextSpaceBoardStore(new FakeFactoryGateway(), randomUUID);
+    for (let i = 0; i < 201; i++) await store.appendMessage(message);
+    const root = await store.appendMessage(message);
+    const reply = await store.appendMessage({ ...message, senderId: IDS.agentA1, threadId: root.id });
+    expect(root.localSeq).toBe(202);
+    expect(reply.localSeq).toBe(1);
+    await expect(store.appendMessage({ ...message, threadId: reply.id })).rejects.toThrow(/Cannot nest/);
+    const thread = { ...reader, threadId: root.id };
+    await store.upsertSubscription({ ...thread, delivery: 'passive' });
+    const first = await store.readMessages({ ...thread, limit: 1 });
+    expect(first.messages).toEqual([root]);
+    expect((await store.readMessages({ ...thread, cursor: first.cursor })).messages).toEqual([reply]);
+    expect((await store.readMessages(thread)).messages).toEqual([reply]);
+    await store.readMessages({ ...thread, cursor: {} });
+    expect((await store.readMessages(thread)).messages).toEqual([]);
   });
 
-  it('retries cleanly on 409 CAS version conflicts', async () => {
+  it('keeps thread progress independent even beyond a single subscriber document', async () => {
     const gw = new FakeFactoryGateway();
-    const store = new ContextSpaceBoardStore(gw);
-    const ch = topicChannelId('cas-test');
-    await store.ensureChannel(ch, IDS.wsA);
+    const store = new ContextSpaceBoardStore(gw, randomUUID);
+    const roots = [];
+    for (let i = 0; i < 70; i++) roots.push(await store.appendMessage(message));
+    for (let i = 0; i < 100; i++) await store.appendMessage({ ...message, senderId: randomUUID() });
+    for (const root of roots) {
+      const thread = { ...reader, threadId: root.id };
+      await store.upsertSubscription({ ...thread, delivery: 'passive' });
+      const page = await store.readMessages(thread);
+      expect(page.messages).toEqual([root]);
+      expect(page.cursor).toEqual({ [IDS.wsA]: root.localSeq });
+    }
+    gw.addSession(makeOrchestrator(IDS.wsA, 'Lead', { spaceId: board.spaceId }));
+    const reads = vi.spyOn(gw, 'getContextDocumentByPath');
+    await store.list([IDS.wsA]);
+    expect(reads.mock.calls.some(([, path]) => path.includes('/subs/'))).toBe(false);
+    expect(Math.max(...[...gw.docs.values()].map(d => Buffer.byteLength(d.body)))).toBeLessThan(262144);
+  });
 
+  it('orders tied clocks independently of discovery and replays a late writer behind the page', async () => {
+    const gw = new FakeFactoryGateway();
+    const store = new ContextSpaceBoardStore(gw, randomUUID);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(100);
+    try {
+      const second = await store.appendMessage({ ...message, senderId: IDS.agentA2 });
+      const first = await store.appendMessage({ ...message, senderId: IDS.agentA1 });
+      const page = await store.readMessages(reader);
+      expect(page.messages).toEqual([first, second]);
+      clock.mockReturnValue(10);
+      const late = await store.appendMessage(message);
+      expect((await store.readMessages({ ...reader, cursor: page.cursor })).messages).toEqual([late]);
+      expect((await store.readMessages(reader)).messages).toEqual([late, first, second]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('preserves channel ownership when a later subscriber lists first with a slow clock', async () => {
+    const gw = new FakeFactoryGateway();
+    const store = new ContextSpaceBoardStore(gw, randomUUID);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(100);
+    try {
+      await store.appendMessage({ ...message, topic: 'Kickoff' });
+      clock.mockReturnValue(10);
+      await store.upsertSubscription({ ...reader, delivery: 'passive', topic: 'Later' });
+      const list = gw.listContextDocuments.bind(gw);
+      gw.listContextDocuments = async (...args) => (await list(...args)).reverse();
+      gw.addSession(makeOrchestrator(IDS.wsA, 'Lead', { spaceId: board.spaceId }));
+      expect(await store.list([IDS.wsA])).toMatchObject([{ topic: 'Kickoff', createdBy: IDS.wsA }]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('keeps workstream and topic subscriptions separate, preserving cursors across delivery changes', async () => {
+    const gw = new FakeFactoryGateway();
+    const store = new ContextSpaceBoardStore(gw, randomUUID);
+    gw.spaces.set('org', { id: 'org', name: 'swarm-boards', accessScope: 'organization' });
+    const topic = { ...reader, spaceId: 'org', channelId: topicChannelId('releases.') };
+    await store.upsertSubscription({ ...topic, delivery: 'passive', topic: 'Release coordination' });
+    await store.upsertSubscription({ ...reader, delivery: 'passive' });
+    await store.appendMessage(message);
+    const { cursor } = await store.readMessages(reader);
+    const updated = await store.upsertSubscription({ ...reader, delivery: 'wake' });
+    expect(updated.cursors.all).toEqual(cursor);
+    gw.addSession(makeOrchestrator(IDS.wsA, 'Lead', { spaceId: board.spaceId }));
+    const channels = await store.list([IDS.wsA]);
+    expect(channels).toContainEqual(expect.objectContaining({ id: topic.channelId, topic: 'Release coordination' }));
+    const org = [...gw.spaces.values()].find(s => s.name === 'swarm-boards')!;
+    expect((await gw.listContextDocuments(org.id)).map(d => d.path)).toEqual([
+      `swarm/channels/ch__releases%2E/subs/channel/${reader.sessionId}.json`,
+    ]);
+    expect((await gw.listContextDocuments(board.spaceId)).map(d => d.path)).toHaveLength(2);
+    expect(await store.removeSubscription(reader)).toBe(true);
+    expect(await store.removeSubscription(reader)).toBe(false);
+    expect(await store.listSubscribers(board)).toEqual([]);
+  });
+
+  it('retries a conflicted writer tail without losing or duplicating rows and rotates bounded segments', async () => {
+    const gw = new FakeFactoryGateway();
+    const store = new ContextSpaceBoardStore(gw, randomUUID);
+    const big = { ...message, body: '\0'.repeat(32_000) };
+    await store.appendMessage(message);
+    const [tail] = gw.docs.values();
+    tail!.body = tail!.body.trimEnd();
     gw.injectNextUpdateConflicts = 2;
-    const msg = await store.appendMessage({
-      channelId: ch,
-      senderId: IDS.wsA,
-      senderLabel: 'orchestrator:A',
-      body: 'Survived CAS retry',
-      expectReply: false,
-    });
-    expect(msg.seq).toBe(1);
-    const readBack = await store.readMessages({ channelId: ch });
-    expect(readBack).toHaveLength(1);
-    expect(readBack[0]!.body).toBe('Survived CAS retry');
+    const second = await store.appendMessage(big);
+    expect(gw.injectNextUpdateConflicts).toBe(0);
+    const third = await store.appendMessage(big);
+    const docs = await gw.listContextDocuments(board.spaceId);
+    expect(docs).toHaveLength(2);
+    for (const doc of docs) {
+      const stored = await gw.getContextDocumentByPath(board.spaceId, doc.path);
+      expect(Buffer.byteLength(stored!.body)).toBeLessThanOrEqual(262_144);
+    }
+    const { messages, cursor } = await store.readMessages({ ...reader, limit: 2 });
+    expect(messages.map(m => m.localSeq)).toEqual([1, 2]);
+    expect(messages[1]).toEqual(second);
+    const reads = vi.spyOn(gw, 'getContextDocumentByPath');
+    expect((await store.readMessages({ ...reader, cursor })).messages).toEqual([third]);
+    expect(reads).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -152,11 +140,11 @@ describe('resolveEffectiveSubscribers', () => {
   it('applies wake > passive precedence across channel + thread subs and excludes sender', () => {
     const ch = workstreamChannelId(IDS.wsA);
     const subs = [
-      { channelId: ch, threadId: '', sessionId: IDS.agentA1, delivery: 'passive' as const, cursorSeq: 0, updatedAt: 1 },
-      { channelId: ch, threadId: 'root-1', sessionId: IDS.agentA1, delivery: 'wake' as const, cursorSeq: 0, updatedAt: 2 },
-      { channelId: ch, threadId: '', sessionId: IDS.agentA2, delivery: 'passive' as const, cursorSeq: 0, updatedAt: 1 },
-      { channelId: ch, threadId: 'root-1', sessionId: IDS.wsA, delivery: 'wake' as const, cursorSeq: 0, updatedAt: 2 },
-      { channelId: ch, threadId: 'other-thread', sessionId: IDS.wsB, delivery: 'wake' as const, cursorSeq: 0, updatedAt: 2 },
+      { channelId: ch, threadId: '', sessionId: IDS.agentA1, delivery: 'passive' as const, cursors: {}, updatedAt: 1 },
+      { channelId: ch, threadId: 'root-1', sessionId: IDS.agentA1, delivery: 'wake' as const, cursors: {}, updatedAt: 2 },
+      { channelId: ch, threadId: '', sessionId: IDS.agentA2, delivery: 'passive' as const, cursors: {}, updatedAt: 1 },
+      { channelId: ch, threadId: 'root-1', sessionId: IDS.wsA, delivery: 'wake' as const, cursors: {}, updatedAt: 2 },
+      { channelId: ch, threadId: 'other-thread', sessionId: IDS.wsB, delivery: 'wake' as const, cursors: {}, updatedAt: 2 },
     ];
 
     const effective = resolveEffectiveSubscribers(subs, 'root-1', IDS.wsA);

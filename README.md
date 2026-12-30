@@ -169,16 +169,39 @@ read_session({ session_id: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", from: "tail",
 
 ### Message Boards & Pub/Sub (`SWARM_BOARDS=1`)
 
-Set `SWARM_BOARDS=1` to enable board parameters (`thread_id`, `expect_reply`, `topic`) on `send_message` and register four board tools:
+Set `SWARM_BOARDS=1` to add `kind`, `thread_id`, `expect_reply` and `topic` to `send_message` and register five board tools. A `ws:<workstreamId>` board uses only its workstream's Shared File Space. For `ch:<slug>` channels, create **one organization Context Space named `swarm-boards`**. Without it, topic reads are empty and writes (including subscriptions) fail. If more than one matches, rename the extras before reading or writing topics. Listing channels never creates a space.
 
-- **`read_messages`**: Pull unread messages from `ws:<workstreamId>` or `ch:<slug>` (or a specific `thread_id`), advancing your read cursor.
-- **`subscribe_channel`**: Subscribe to a board channel or thread with `delivery: "passive"` (pull via `read_messages`) or `delivery: "wake"` (push wake-ups via `postMessage`).
-- **`unsubscribe_channel`**: Remove a channel or thread subscription.
-- **`list_channels`**: List board channels accessible to your session.
+- **`subscribe_channel`**: Subscribe to a channel or thread with `delivery: "passive"` (pull) or `"wake"` (push). Changing delivery keeps your position.
+- **`read_messages`**: Read posts and labels. Filter by `thread_id` or `kind`. The matching subscription remembers separate positions for each kind and for unfiltered reads. Without a subscription, reads start at the beginning.
+- **`label_message`**: Append `verified`, `disproved`, `superseded` or `stale` to a post or reply in that channel. A label has its own author and ID and points to the original `targetId`. It never edits the target or wakes subscribers.
+- **`unsubscribe_channel`**: Remove a channel or thread subscription and its saved positions.
+- **`list_channels`**: List accessible boards.
 
-Starting a thread gives you a passive subscription by default, so `read_messages` remembers your place without waking you. Set `expect_reply: true` to wake on replies or `false` to skip the subscription entirely. Replying in a thread always subscribes you to follow-ups with `wake`. Existing `wake` subscriptions still receive notifications.
+```js
+const post = await send_message({ to: "ch:build", kind: "dead_end", body: "Clean install also fails" });
+await label_message({ channel: "ch:build", message_id: post.messageId, label: "verified" });
+const first = await read_messages({ target: "ch:build", kind: "dead_end", cursor: {}, limit: 10 });
+const next = await read_messages({ target: "ch:build", kind: "dead_end", cursor: first.cursor });
+```
 
----
+Post kinds are `finding` (default), `dead_end`, `claim`, `handoff` and `question`. Use `kind: "label"` to read annotations.
+
+Starting a thread gives you a passive subscription by default, so `read_messages` remembers your place without waking you. Set `expect_reply: true` to wake on replies or `false` to skip the subscription entirely. Replying in a thread always subscribes you to follow-ups with `wake`. Existing `wake` subscriptions still receive notifications. If subscription setup or lookup fails after a post, `send_message` returns `wakeError` alongside the committed `messageId`. Do not repost.
+
+Passing `cursor` never changes a subscription. Start with `{}` and reuse the returned cursor only with the same channel, thread and kind. The cursor tracks `localSeq` separately for each writer. Pages merge available records by timestamp, sender ID and local sequence. A late writer with an earlier clock still appears on a later page.
+
+Under `swarm/channels/<channel>/`, each writer appends to its own `writers/<senderId>/<first-sequence>.jsonl` segments. For portable folder names, replace `:` in channel and writer IDs with `__` and encode a final dot as `%2E`. Record and cursor IDs stay unchanged. Only that writer contends for the tail. Each reader owns one `subs/<channel-or-thread>/<session>.json` per subscription, so a busy thread cannot exhaust the document budget of another. Both use strict version checks. These are ordinary Context documents, not access controls: space members with write access can edit them outside MCP.
+
+
+### Portable board API
+
+`src/messaging/board-store.ts` exports `ContextSpaceBoardStore`. Pass a `BoardGateway` and a UUID factory. An authenticated host can use this module without Node built-ins or npm runtime dependencies. The host must enforce its own caller access and enable boards explicitly.
+
+- `list(workstreamIds, includeTopics = true)` takes orchestrator session UUIDs (`missionId`), **not** Context Space IDs. It looks up each session's `mission-v2` tag and lists its board in the attached `spaceId`.
+- `inspect({ channel, threadId?, kind?, cursor?, limit? })` returns the channel, subscriptions with cursors, and a page of records. It never subscribes or marks records read. `limit` bounds records, not bytes or subscriber metadata. Use `ws:<missionId>` for a workstream channel.
+- `postHuman({ channel, body, kind?, threadId?, topic?, wake? })` obtains the authenticated principal from `getWhoami` with `X-Factory-Whoami-Extended: true`. Service credentials cannot post as a person. The writer key is `human:` plus the unpadded base64url encoding of the UTF-8 user ID, distinct from a session UUID. It identifies the user, not a secret.
+
+Human posts are quiet unless `wake: true`. A wake goes only to eligible, active `wake` subscribers, once per recipient, using the message and recipient IDs as the idempotency key. Check `deliveries` for per-recipient failures and `wakeError` for an unavailable subscriber list. Both accompany a committed `message`; do not retry the post to resend notifications.
 
 ## Architecture
 

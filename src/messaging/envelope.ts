@@ -1,15 +1,15 @@
 import type { FactoryGateway, PostMessageParams } from '../core/gateway.js';
 import { formatIsoTimestamp, type ChannelId, type DeliveryReceipt, type SessionIdentity } from '../core/types.js';
-import { prepareAttachments } from './attachments.js';
+export type BoardSender = SessionIdentity | { kind: 'human'; writerId: string };
 
 export interface DeliverInput {
   messageId: string;
   channelId?: ChannelId;
   threadId?: string;
-  sender: SessionIdentity;
+  sender: BoardSender;
   recipient: SessionIdentity;
   body: string;
-  attachments?: string[];
+  attachments?: (text: string) => Promise<Pick<PostMessageParams, 'images' | 'files'>>;
 }
 
 /**
@@ -72,8 +72,15 @@ export function buildApiSender(
   };
 }
 
+export function failedDelivery(messageId: string, recipientId: string, err: unknown): DeliveryReceipt {
+  return {
+    messageId, recipientId, status: 'failed', attemptedAt: formatIsoTimestamp(Date.now()),
+    error: err instanceof Error ? err.message : String(err),
+  };
+}
+
 export class DeliverySink {
-  constructor(private readonly gateway: FactoryGateway) {}
+  constructor(private readonly gateway: Pick<FactoryGateway, 'postMessage'>) {}
 
   async deliver(input: DeliverInput): Promise<DeliveryReceipt> {
     const attemptedAt = formatIsoTimestamp(Date.now());
@@ -81,15 +88,15 @@ export class DeliverySink {
       const text = formatSwarmEnvelope({
         ...(input.channelId ? { channelId: input.channelId, messageId: input.messageId } : {}),
         ...(input.threadId ? { threadId: input.threadId } : {}),
-        senderId: input.sender.sessionId,
+        senderId: input.sender.kind === 'human' ? input.sender.writerId : input.sender.sessionId,
         body: input.body,
       });
 
       const response = await this.gateway.postMessage({
         sessionId: input.recipient.sessionId,
         text,
-        ...(input.attachments && await prepareAttachments(input.attachments, text)),
-        sender: buildApiSender(input.sender, input.recipient),
+        ...(input.attachments && await input.attachments(text)),
+        ...(input.sender.kind !== 'human' && { sender: buildApiSender(input.sender, input.recipient) }),
         idempotencyKey: `${input.messageId}_${input.recipient.sessionId}`.slice(0, 128),
       });
 
@@ -104,13 +111,7 @@ export class DeliverySink {
         attemptedAt,
       };
     } catch (err) {
-      return {
-        messageId: input.messageId,
-        recipientId: input.recipient.sessionId,
-        status: 'failed',
-        error: err instanceof Error ? err.message : String(err),
-        attemptedAt,
-      };
+      return failedDelivery(input.messageId, input.recipient.sessionId, err);
     }
   }
 }
