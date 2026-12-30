@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
 
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+
 import {
   FactoryApiError,
   type ContextDoc,
@@ -14,6 +17,7 @@ import {
   type RawSearchSessionResult,
   type RawSession,
 } from '../core/gateway.js';
+import { createSwarmMcpServer } from '../mcp/server.js';
 
 export const IDS = {
   wsA: '11111111-1111-4111-8111-111111111111',
@@ -449,4 +453,17 @@ export function buildStandardFixture(): FakeFactoryGateway {
   gw.addSession(makeSession({ sessionId: IDS.plainIdle, title: 'Old Scratch Session', status: 'idle' }));
   gw.addSession(makeTask(IDS.taskOfPlain, IDS.plainRunning, 'Subagent grep'));
   return gw;
+}
+
+/** A real server over the standard fixture, with an MCP client connected to it in memory. */
+export async function connectTestClient() {
+  const gw = buildStandardFixture();
+  const runtime = createSwarmMcpServer({
+    config: { apiKey: 'fk-test' },
+    gateway: gw,
+  });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'test-droid', version: '1.0.0' });
+  await Promise.all([runtime.server.connect(serverTransport), client.connect(clientTransport)]);
+  return { client, gw, boardStore: runtime.boardStore, close: async () => Promise.all([client.close(), runtime.server.close()]) };
 }
