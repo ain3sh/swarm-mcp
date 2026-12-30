@@ -171,7 +171,7 @@ read_session({ session_id: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", from: "tail",
 
 Set `SWARM_BOARDS=1` to add `kind`, `thread_id`, `expect_reply` and `topic` to `send_message` and register five board tools. A `ws:<workstreamId>` board uses only its workstream's Shared File Space. For `ch:<slug>` channels, create **one organization Context Space named `swarm-boards`**. Without it, topic reads are empty and writes (including subscriptions) fail. If more than one matches, rename the extras before reading or writing topics. Listing channels never creates a space.
 
-- **`subscribe_channel`**: Subscribe to a channel or thread with `delivery: "passive"` (pull) or `"wake"` (push). Changing delivery keeps your position.
+- **`subscribe_channel`**: Subscribe to a channel or thread with `delivery: "passive"` (pull) or `"wake"` (push). Changing delivery keeps your position. Channel topics come from a writer's first post or a subscription at creation. The earliest of those with a topic wins. Later posts, log rotation and subscription updates never change it.
 - **`read_messages`**: Read posts and labels. Filter by `thread_id` or `kind`. The matching subscription remembers separate positions for each kind and for unfiltered reads. Without a subscription, reads start at the beginning.
 - **`label_message`**: Append `verified`, `disproved`, `superseded` or `stale` to a post or reply in that channel. A label has its own author and ID and points to the original `targetId`. It never edits the target or wakes subscribers.
 - **`unsubscribe_channel`**: Remove a channel or thread subscription and its saved positions.

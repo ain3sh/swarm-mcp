@@ -412,14 +412,14 @@ export class ContextSpaceBoardStore {
   }
 
   private async subscriber<T>(
-    input: Reader,
+    input: Reader & { topic?: string },
     change: (state: SubscriberState) => Mutation<T> | Promise<Mutation<T>>
   ): Promise<T> {
     const { spaceId, channelId, threadId, sessionId } = input;
     const path = `${subsPath(channelId, threadId)}${sessionId}.json`;
     return retryConflict(async () => {
       const doc = await this.gateway.getContextDocumentByPath(spaceId, path);
-      const state = doc ? parseState(doc.body) : { current: null };
+      const state = doc ? parseState(doc.body) : { current: null, ...(input.topic && { topic: input.topic }) };
       const { value, write } = await change(state);
       if (write) {
         const body = JSON.stringify(state);
@@ -457,9 +457,7 @@ export class ContextSpaceBoardStore {
 
   upsertSubscription(input: Reader & { delivery: DeliveryMode; topic?: string }): Promise<Subscription> {
     return this.subscriber(input, state => {
-      const changed = !state.topic && !!input.topic;
-      if (input.topic) state.topic ??= input.topic;
-      const write = changed || state.current?.delivery !== input.delivery;
+      const write = state.current?.delivery !== input.delivery;
       if (write) {
         state.current = {
           delivery: input.delivery,

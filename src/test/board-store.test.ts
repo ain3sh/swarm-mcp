@@ -85,6 +85,20 @@ describe('ContextSpaceBoardStore', () => {
     }
   });
 
+  it('never backdates a new topic through an older subscription', async () => {
+    const gw = new FakeFactoryGateway();
+    gw.addSession(makeOrchestrator(IDS.wsA, 'Lead', { spaceId: board.spaceId }));
+    const store = new ContextSpaceBoardStore(gw, randomUUID);
+    await store.upsertSubscription({ ...reader, delivery: 'passive' });
+    await store.appendMessage({ ...message, topic: 'Build' });
+    const update = { ...reader, delivery: 'wake' as const, topic: 'Deploy' };
+    await store.upsertSubscription(update);
+    expect(await store.list([IDS.wsA])).toMatchObject([{ topic: 'Build' }]);
+    await store.removeSubscription(reader);
+    await store.upsertSubscription(update);
+    expect(await store.inspect({ channel: board.channelId })).toMatchObject({ channel: { topic: 'Build' } });
+  });
+
   it('preserves channel ownership when a later subscriber lists first with a slow clock', async () => {
     const gw = new FakeFactoryGateway();
     const store = new ContextSpaceBoardStore(gw, randomUUID);
