@@ -29,7 +29,7 @@ The run also prints each beat's start time and whether the loop closes: the fram
 
 Every word on screen is in `scene/story.ts`: the workstream and channel names, the posts, the labels, the tool calls, the CLI commands, the header chips and the captions. Change it there and film again.
 
-Kinds, labels, delivery modes, tool names and CLI flags are swarm-mcp's own vocabulary. Check a change against the swarm-mcp README and `src/mcp/tools/boards.ts`. The `9 tools` chip is a count of swarm-mcp's MCP tools, so it changes when a tool is added or removed.
+Kinds, labels, delivery modes, tool names and CLI flags are swarm-mcp's own vocabulary. `src/test/visuals.test.ts` fails when a tool, kind, label or delivery mode drawn here is not one the server has, or when the `9 tools` chip is not the number of tools it lists. The CLI commands are not covered: check them against `swarm-mcp boards --help`.
 
 The rest of the scene:
 

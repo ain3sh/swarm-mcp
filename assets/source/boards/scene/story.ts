@@ -1,7 +1,7 @@
 // Every word the film shows, in one place. Change a word here and film again
-// (see ../README.md). Names, kinds, labels, delivery modes, tool names and CLI
-// commands are swarm-mcp's own: check them against the swarm-mcp README and
-// src/mcp/tools/boards.ts before changing one.
+// (see ../README.md). Kinds, labels, delivery modes and tool names are
+// swarm-mcp's own: src/test/visuals.test.ts fails when one drawn here is not
+// the server's. The CLI commands are not covered by it.
 
 export type Kind = 'finding' | 'dead_end' | 'claim' | 'handoff' | 'question'
 export type Label = 'verified' | 'disproved' | 'superseded' | 'stale'
