@@ -26,7 +26,7 @@ gateway.addMessage(IDS.wsB, {
 });
 
 const { server } = createSwarmMcpServer({
-  config: { apiKey: 'fixture', enableBoards: false },
+  config: { apiKey: 'fixture' },
   gateway,
 });
 const transport = new StdioServerTransport();

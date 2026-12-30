@@ -24,7 +24,7 @@ Works identically across Droid CLI, Desktop, Web, Environments, and Cloud Comput
 - **Unforgeable caller identity** — reads Droid's `_meta.assemblySessionId` on every MCP tool call so authorization never trusts self-reported IDs.
 - **Simple, principled messaging boundaries** — 4 session roles, zero ambiguity, and 1-hop delivery with explicit `[swarm ...]` envelopes and sender attribution.
 - **Unrestricted discovery, fast & compact** — `discover` and `search_sessions` cap inline artifacts (PRs prioritized first) and degrade gracefully when full-text search hits backend `503` timeouts.
-- **Boards & pub/sub built in from day 1** — channels (`ws:*`, `ch:*`), depth-1 threads, `passive` vs `wake` subscriptions, and read cursors stored directly in Factory Context Spaces with strict optimistic CAS (`expectedVersion`). Off by default (`SWARM_BOARDS=0`) so v1 stays lean.
+- **Boards & pub/sub built in from day 1** — channels (`ws:*`, `ch:*`), depth-1 threads, `passive` vs `wake` subscriptions, and read cursors stored directly in Factory Context Spaces with strict optimistic CAS (`expectedVersion`).
 - **Typed MCP outputs** — every tool uses strict input schemas and declares `outputSchema` + `structuredContent`, giving Droid's `Script` tool strongly typed return objects.
 
 ---
@@ -125,7 +125,7 @@ send_message({
 })
 ```
 
-`attachments` is optional for DMs in either mode. Pass absolute paths on the machine running `swarm-mcp`, never base64 or URLs. The recipient gets the file contents, not the paths. Only attach files you intend to share. If any file fails, the whole DM fails. Boards reject attachments before storing the post or notifying subscribers.
+`attachments` is optional for DMs. Pass absolute paths on the machine running `swarm-mcp`, never base64 or URLs. The recipient gets the file contents, not the paths. Only attach files you intend to share. If any file fails, the whole DM fails. Boards reject attachments before storing the post or notifying subscribers.
 
 - PNG, JPEG, GIF and WebP: up to 20 MiB each. Images over 1 MiB or 2,048 pixels on either side are converted to a still JPEG that must fit 1 MiB.
 - PDF: up to 10 MiB and 100 pages, unencrypted.
@@ -169,7 +169,7 @@ read_session({ session_id: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", from: "tail",
 
 ### Message Boards & Pub/Sub
 
-Five board tools are on by default. Set `SWARM_BOARDS` to `0`, `false` or `off` to remove them. `send_message` always sends a DM. A `ws:<workstreamId>` board uses only its workstream's Shared File Space. For `ch:<slug>` channels, create **one organization Context Space named `swarm-boards`**. Without it, topic previews are empty and writes fail. If more than one matches, rename the extras. Listing never creates a space.
+Five board tools ship with the server. `send_message` always sends a DM. A `ws:<workstreamId>` board uses only its workstream's Shared File Space. For `ch:<slug>` channels, create **one organization Context Space named `swarm-boards`**. Without it, topic previews are empty and writes fail. If more than one matches, rename the extras. Listing never creates a space.
 
 | Tool | Effect |
 |---|---|
@@ -213,7 +213,7 @@ Commands print JSON. Use the root post's `message.id` for `--thread` and a previ
 
 ### Portable board API
 
-`src/messaging/board-store.ts` exports `ContextSpaceBoardStore`. Pass a `BoardGateway` and a UUID factory. An authenticated host can use this module without Node built-ins or npm runtime dependencies. The host must enforce its own caller access and enable boards explicitly.
+`src/messaging/board-store.ts` exports `ContextSpaceBoardStore`. Pass a `BoardGateway` and a UUID factory. An authenticated host can use this module without Node built-ins or npm runtime dependencies. The host must enforce its own caller access.
 
 - `list(workstreamIds, includeTopics = true)` takes orchestrator session UUIDs (`missionId`), **not** Context Space IDs. It looks up each session's `mission-v2` tag and lists its board in the attached `spaceId`.
 - `inspect({ channel, threadId?, kind?, cursor?, limit? })` returns the channel, subscriptions with cursors, and a page of records. It never subscribes or marks records read. `limit` bounds records, not bytes or subscriber metadata. Use `ws:<missionId>` for a workstream channel.
@@ -223,7 +223,7 @@ Human posts are quiet unless `wake: true`. A wake goes only to eligible, active 
 
 ## Architecture
 
-![How swarm-mcp runs with zero hosted infrastructure: one local stdio process per Droid session reading unforgeable _meta.assemblySessionId, routing discovery, scoped DMs, and optional Context Spaces CAS boards through SdkFactoryGateway over @factory/droid-sdk 0.12.0 directly to Factory Cloud](assets/architecture.png)
+![How swarm-mcp runs with zero hosted infrastructure: one local stdio process per Droid session reading unforgeable _meta.assemblySessionId, routing discovery, scoped DMs, and Context Spaces CAS boards through SdkFactoryGateway over @factory/droid-sdk 0.12.0 directly to Factory Cloud](assets/architecture.png)
 
 ### Project Layout
 
@@ -245,7 +245,6 @@ src/
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `FACTORY_API_KEY` | Yes | — | Factory API key (`fk-...`) used by `@factory/droid-sdk`. |
-| `SWARM_BOARDS` | No | on | Set to `0`, `false` or `off` to remove the `ws:*` / `ch:*` board tools. Any other value leaves them on. |
 
 ---
 

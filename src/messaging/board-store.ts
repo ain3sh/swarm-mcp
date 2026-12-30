@@ -280,7 +280,7 @@ export class ContextSpaceBoardStore {
         const raw = await this.gateway.getSession(sessionId);
         const recipient = raw && classifySession(raw);
         if (!recipient || recipient.sessionId !== sessionId || recipient.archived ||
-            !authorize(recipient, 'read', channel, { enableBoards: true }).allowed) return null;
+            !authorize(recipient, 'read', channel).allowed) return null;
         return sink.deliver({
           messageId: message.id, channelId: channel.id, threadId: message.threadId ?? message.id,
           sender, recipient, body: message.body,

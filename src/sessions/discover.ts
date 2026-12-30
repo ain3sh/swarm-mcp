@@ -11,7 +11,6 @@ import {
   type SessionIdentity,
   type SessionKind,
   type SessionStatus,
-  type SwarmPolicyConfig,
   type WorkstreamAccess,
 } from '../core/types.js';
 
@@ -111,10 +110,9 @@ function toPeer(
   identity: SessionIdentity,
   caller: SessionIdentity,
   relationship: PeerRelationship,
-  policyConfig: SwarmPolicyConfig,
   extra?: Pick<RawHomeWorkstream, 'preview' | 'attention' | 'needsActionCount'>
 ): InternalPeer {
-  const decision = authorize(caller, 'post', { kind: 'dm', peer: identity }, policyConfig);
+  const decision = authorize(caller, 'post', { kind: 'dm', peer: identity });
   const { artifacts, artifactCount } = compactArtifacts(identity.artifacts, 8);
   return {
     peer: {
@@ -142,8 +140,7 @@ function toPeer(
 export class SwarmDiscoveryService {
   constructor(
     private readonly gateway: FactoryGateway,
-    private readonly identity: IdentityResolver,
-    private readonly policyConfig: SwarmPolicyConfig
+    private readonly identity: IdentityResolver
   ) {}
 
   private async listChildren(
@@ -187,7 +184,7 @@ export class SwarmDiscoveryService {
       // Consume even hidden rows: Home lacks archive state and must not revive them.
       homeById.delete(id.sessionId);
       if (!includeArchived && id.archived) continue;
-      peers.push(toPeer(id, caller, 'workstream_orchestrator', this.policyConfig, hw));
+      peers.push(toPeer(id, caller, 'workstream_orchestrator', hw));
     }
 
     for (const hw of homeById.values()) {
@@ -204,7 +201,7 @@ export class SwarmDiscoveryService {
         createdAt: hw.createdAt,
         updatedAt: hw.updatedAt,
       };
-      peers.push(toPeer(synthetic, caller, 'workstream_orchestrator', this.policyConfig, hw));
+      peers.push(toPeer(synthetic, caller, 'workstream_orchestrator', hw));
     }
 
     return peers;
@@ -227,7 +224,7 @@ export class SwarmDiscoveryService {
       if (id.kind !== 'session') continue;
       if (opts.runningOnly && id.status !== 'running') continue;
       const rel: PeerRelationship = id.status === 'running' ? 'running_session' : 'session';
-      peers.push(toPeer(id, caller, rel, this.policyConfig));
+      peers.push(toPeer(id, caller, rel));
     }
     return peers;
   }
@@ -269,7 +266,7 @@ export class SwarmDiscoveryService {
       if (lead && (includeArchived || !lead.archived)) {
         const rel: PeerRelationship =
           callerWsId === targetWsId ? 'orchestrator' : 'workstream_orchestrator';
-        addPeer(toPeer(lead, caller, rel, this.policyConfig));
+        addPeer(toPeer(lead, caller, rel));
       }
       for (const child of children) {
         if (child.sessionId === caller.sessionId) continue;
@@ -282,7 +279,7 @@ export class SwarmDiscoveryService {
             : caller.kind === 'agent' && callerWsId === targetWsId
               ? 'sibling_agent'
               : 'foreign_agent';
-        addPeer(toPeer(id, caller, rel, this.policyConfig, child));
+        addPeer(toPeer(id, caller, rel, child));
       }
     } else {
     // 1. Own lineage / workstream peers when relevant to scope.
@@ -291,7 +288,7 @@ export class SwarmDiscoveryService {
       if (caller.kind === 'task' && caller.parentSessionId) {
         const owner = await this.identity.resolve(caller.parentSessionId);
         if (owner && (includeArchived || !owner.archived)) {
-          addPeer(toPeer(owner, caller, 'owner', this.policyConfig));
+          addPeer(toPeer(owner, caller, 'owner'));
         }
       } else if (caller.kind === 'agent' && callerWsId) {
         const [lead, siblings] = await Promise.all([
@@ -299,14 +296,14 @@ export class SwarmDiscoveryService {
           this.listChildren(callerWsId, includeArchived),
         ]);
         if (lead && (includeArchived || !lead.archived)) {
-          addPeer(toPeer(lead, caller, 'orchestrator', this.policyConfig));
+          addPeer(toPeer(lead, caller, 'orchestrator'));
         }
         for (const child of siblings) {
           if (child.sessionId === caller.sessionId) continue;
           const id = classifyChildSession(child, callerWsId);
           if (id.kind !== 'agent') continue;
           if (!includeArchived && id.archived) continue;
-          addPeer(toPeer(id, caller, 'sibling_agent', this.policyConfig, child));
+          addPeer(toPeer(id, caller, 'sibling_agent', child));
         }
       } else if (caller.kind === 'orchestrator' && callerWsId) {
         const ownChildren = await this.listChildren(callerWsId, includeArchived);
@@ -314,7 +311,7 @@ export class SwarmDiscoveryService {
           const id = classifyChildSession(child, callerWsId);
           if (id.kind !== 'agent') continue;
           if (!includeArchived && id.archived) continue;
-          addPeer(toPeer(id, caller, 'own_agent', this.policyConfig, child));
+          addPeer(toPeer(id, caller, 'own_agent', child));
         }
       }
     }
@@ -363,8 +360,7 @@ export class SwarmDiscoveryService {
       return b.updatedAtMs - a.updatedAtMs;
     });
 
-    const boardChannel =
-      this.policyConfig.enableBoards && callerWsId ? workstreamChannelId(callerWsId) : undefined;
+    const boardChannel = callerWsId ? workstreamChannelId(callerWsId) : undefined;
 
     const hint =
       caller.kind === 'task'

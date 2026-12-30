@@ -13,13 +13,10 @@ import { workstreamChannelId } from '../core/types.js';
 import { createSwarmMcpServer } from '../mcp/server.js';
 import { buildStandardFixture, IDS } from './fixture.js';
 
-async function connectTestClient(enableBoards: boolean) {
+async function connectTestClient() {
   const gw = buildStandardFixture();
   const runtime = createSwarmMcpServer({
-    config: {
-      apiKey: 'fk-test',
-      enableBoards,
-    },
+    config: { apiKey: 'fk-test' },
     gateway: gw,
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -42,38 +39,29 @@ function callWithCaller(
 }
 
 describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta.assemblySessionId)', () => {
-  it('advertises and returns an identical DM contract with boards on and off', async () => {
-    const off = await connectTestClient(false);
-    const on = await connectTestClient(true);
+  it('keeps send_message a direct message: board arguments are refused and the receipt names no deliveries', async () => {
+    const { client, gw, close } = await connectTestClient();
     try {
-      const send = async (client: Client) => (await client.listTools()).tools.find(t => t.name === 'send_message');
-      expect(await send(on.client)).toEqual(await send(off.client));
-      for (const { client, gw } of [on, off]) {
-        const dm = { to: IDS.agentA2, body: 'Check this.' };
-        for (const extra of [{ topic: 'Ignored?' }, { thread_id: IDS.wsA }, { expect_reply: true }, { kind: 'claim' }]) {
-          expect((await callWithCaller(client, 'send_message', { ...dm, ...extra }, IDS.agentA1)).isError).toBe(true);
-        }
-        expect(gw.postedMessages).toHaveLength(0);
-        const receipt = await callWithCaller(client, 'send_message', dm, IDS.agentA1);
-        expect(receipt.structuredContent).toMatchObject({ recipientId: dm.to, droidMessageId: expect.any(String) });
-        expect(receipt.structuredContent).not.toHaveProperty('deliveries');
+      const dm = { to: IDS.agentA2, body: 'Check this.' };
+      for (const extra of [{ topic: 'Ignored?' }, { thread_id: IDS.wsA }, { expect_reply: true }, { kind: 'claim' }]) {
+        expect((await callWithCaller(client, 'send_message', { ...dm, ...extra }, IDS.agentA1)).isError).toBe(true);
       }
+      expect(gw.postedMessages).toHaveLength(0);
+      const receipt = await callWithCaller(client, 'send_message', dm, IDS.agentA1);
+      expect(receipt.structuredContent).toMatchObject({ recipientId: dm.to, droidMessageId: expect.any(String) });
+      expect(receipt.structuredContent).not.toHaveProperty('deliveries');
     } finally {
-      await Promise.all([off.close(), on.close()]);
+      await close();
     }
   });
 
-  it('registers 4 core tools when SWARM_BOARDS=0 with tight DM schema, readOnlyHint annotations, and outputSchema', async () => {
-    const { client, close } = await connectTestClient(false);
+  it('registers nine tools with a tight DM schema, readOnlyHint annotations, and outputSchema', async () => {
+    const { client, close } = await connectTestClient();
     try {
       const listed = await client.listTools();
-      const names = listed.tools.map((t) => t.name).sort();
-      expect(names).toEqual([
-        'discover',
-        'read_session',
-        'search_sessions',
-        'send_message',
-      ]);
+      expect(listed.tools.map((t) => t.name)).toEqual(
+        ['discover', 'send_message', 'search_sessions', 'read_session', 'board_read', 'board_inbox', 'board_post', 'board_follow', 'board_label']
+      );
       const byName = new Map(listed.tools.map((t) => [t.name, t]));
       expect(byName.get('discover')?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get('search_sessions')?.annotations?.readOnlyHint).toBe(true);
@@ -87,7 +75,7 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
       ).sort();
       expect(sendProps).toEqual(['attachments', 'body', 'to']);
 
-      // SWARM_BOARDS=0 schemas do not leak board fields or scope="running"
+      // The DM receipt carries no board fields, and discover offers no scope="running"
       const sendOutProps = Object.keys(
         (byName.get('send_message')?.outputSchema as { properties?: Record<string, unknown> })?.properties ?? {}
       ).sort();
@@ -102,7 +90,7 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
         (byName.get('discover')?.outputSchema as { properties?: { caller?: { properties?: Record<string, unknown> } } })
           ?.properties?.caller?.properties ?? {}
       );
-      expect(callerOutProps).not.toContain('boardChannel');
+      expect(callerOutProps).toContain('boardChannel');
 
       // Every tool declares structured outputSchema for typed Script clients
       for (const tool of listed.tools) {
@@ -113,8 +101,8 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
     }
   });
 
-  it.each([false, true])('sends mixed local attachments in one DM (boards=%s)', async (boards) => {
-    const { client, gw, close } = await connectTestClient(boards);
+  it('sends mixed local attachments in one DM', async () => {
+    const { client, gw, close } = await connectTestClient();
     const dir = await mkdtemp(join(tmpdir(), 'swarm-'));
     try {
       const png = await sharp({ create: { width: 1, height: 1, channels: 3, background: 'red' } }).png().toBuffer();
@@ -145,7 +133,7 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
   });
 
   it('checks policy and board targets before reading files, and never posts a partial DM', async () => {
-    const { client, gw, boardStore, close } = await connectTestClient(true);
+    const { client, gw, boardStore, close } = await connectTestClient();
     const dir = await mkdtemp(join(tmpdir(), 'swarm-'));
     try {
       const send = (to: string, attachments: string[]) =>
@@ -181,7 +169,7 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
   });
 
   it('enforces text and aggregate byte limits without a separate file-count cap', async () => {
-    const { client, gw, close } = await connectTestClient(false);
+    const { client, gw, close } = await connectTestClient();
     const dir = await mkdtemp(join(tmpdir(), 'swarm-'));
     try {
       const path = join(dir, 'report.txt');
@@ -202,7 +190,7 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
   });
 
   it('enforces messaging rules while keeping discovery unrestricted, returning typed structuredContent', async () => {
-    const { client, close } = await connectTestClient(false);
+    const { client, close } = await connectTestClient();
     try {
       // Task subagent cannot send messages to anyone
       const taskDenied = await callWithCaller(
@@ -258,7 +246,7 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
   });
 
   it('filters records without consuming other views and appends labels without editing or waking the author', async () => {
-    const { client, gw, close } = await connectTestClient(true);
+    const { client, gw, close } = await connectTestClient();
     const channel = workstreamChannelId(IDS.wsA);
     const call = async (id: string, name: string, args: Record<string, unknown>) => {
       const result = await callWithCaller(client, name, args, id);
@@ -320,7 +308,7 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
   });
 
   it('pages a stable channel index, rejects mixed selectors and preserves the saved inbox on invalid calls', async () => {
-    const { client, gw, close } = await connectTestClient(true);
+    const { client, gw, close } = await connectTestClient();
     gw.spaces.set('org', { id: 'org', name: 'swarm-boards', accessScope: 'organization' });
     const call = (name: string, args: Record<string, unknown>) => callWithCaller(client, name, args, IDS.wsA);
     try {
@@ -346,7 +334,7 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
   });
 
   it('accounts for escaped text and cursor overhead before committing only the returned inbox records', async () => {
-    const { client, boardStore, close } = await connectTestClient(true);
+    const { client, boardStore, close } = await connectTestClient();
     const channel = workstreamChannelId(IDS.wsA);
     const run = async (name: string, args: Record<string, unknown>) => {
       const res = await callWithCaller(client, name, args, IDS.agentA1);
@@ -384,13 +372,10 @@ describe('MCP protocol end-to-end (InMemoryTransport + structuredContent + _meta
     }
   });
 
-  it('registers board tools when SWARM_BOARDS=1 and runs subscribe -> post -> read -> list -> unsubscribe', async () => {
-    const { client, gw, close } = await connectTestClient(true);
+  it('marks board reads read-only and runs subscribe -> post -> read -> list -> unsubscribe', async () => {
+    const { client, gw, close } = await connectTestClient();
     try {
       const listed = await client.listTools();
-      expect(listed.tools.map((t) => t.name)).toEqual(
-        ['discover', 'send_message', 'search_sessions', 'read_session', 'board_read', 'board_inbox', 'board_post', 'board_follow', 'board_label']
-      );
       const readMessagesTool = listed.tools.find((t) => t.name === 'board_inbox');
       expect(readMessagesTool?.annotations?.readOnlyHint).toBe(false);
       expect(listed.tools.find(t => t.name === 'board_read')?.annotations?.readOnlyHint).toBe(true);

@@ -41,7 +41,7 @@ describe('SwarmSearchService (query planner, faceted ranking & 503 resilience)',
       content: [{ type: 'text', text: 'Stripe webhook timeout fixed.' }],
     });
 
-    const svc = new SwarmSearchService(gw, new IdentityResolver(gw), { enableBoards: false });
+    const svc = new SwarmSearchService(gw, new IdentityResolver(gw));
 
     const res = await svc.searchSessions({ callerId: IDS.wsA, query: 'oauth timeout' });
     expect(res.results[0]?.sessionId).toBe(IDS.agentA1);
@@ -83,7 +83,7 @@ describe('SwarmSearchService (query planner, faceted ranking & 503 resilience)',
       throw new FactoryApiError('searchSessions', 503, { detail: 'The search did not finish in its time.' });
     };
 
-    const svc = new SwarmSearchService(gw, new IdentityResolver(gw), { enableBoards: false });
+    const svc = new SwarmSearchService(gw, new IdentityResolver(gw));
     const res = await svc.searchSessions({ query: 'Billing Pipeline', kind: 'orchestrator' });
     expect(res.results.map((r) => r.sessionId)).toEqual([IDS.wsB]);
     expect(res.warnings?.length).toBeGreaterThan(0);

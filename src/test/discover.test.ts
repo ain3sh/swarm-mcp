@@ -1,11 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { IdentityResolver } from '../core/identity.js';
-import type { SwarmPolicyConfig } from '../core/types.js';
 import { SwarmDiscoveryService } from '../sessions/discover.js';
 import { buildStandardFixture, IDS } from './fixture.js';
 
-const BASE_POLICY: SwarmPolicyConfig = { enableBoards: false };
 
 describe('SwarmDiscoveryService (unrestricted discovery + accurate canMessage)', () => {
   it('distinguishes shared and owned Home rows even when the owned page is incomplete', async () => {
@@ -14,7 +12,7 @@ describe('SwarmDiscoveryService (unrestricted discovery + accurate canMessage)',
     gw.sessions.delete(IDS.wsB);
     gw.homeWorkstreams.set(IDS.wsB, { ...home, access: 'member' });
     vi.spyOn(gw, 'listWorkstreams').mockResolvedValue({ sessions: [], hasMore: true });
-    const svc = new SwarmDiscoveryService(gw, new IdentityResolver(gw), BASE_POLICY);
+    const svc = new SwarmDiscoveryService(gw, new IdentityResolver(gw));
 
     const result = await svc.discover({ callerId: IDS.plainIdle, scope: 'workstreams' });
     expect(result.peers).toMatchObject([
@@ -28,14 +26,14 @@ describe('SwarmDiscoveryService (unrestricted discovery + accurate canMessage)',
   it('does not resurrect an archived workstream from its Home preview', async () => {
     const gw = buildStandardFixture();
     gw.sessions.get(IDS.wsB)!.archived = true;
-    const svc = new SwarmDiscoveryService(gw, new IdentityResolver(gw), BASE_POLICY);
+    const svc = new SwarmDiscoveryService(gw, new IdentityResolver(gw));
     const out = await svc.discover({ callerId: IDS.wsA, scope: 'workstreams' });
     expect(out.peers).toEqual([]);
   });
 
   it('Plain regular session discovers owned workstream orchestrators and running sessions with canMessage=true', async () => {
     const gw = buildStandardFixture();
-    const svc = new SwarmDiscoveryService(gw, new IdentityResolver(gw), BASE_POLICY);
+    const svc = new SwarmDiscoveryService(gw, new IdentityResolver(gw));
     const out = await svc.discover({ callerId: IDS.plainIdle });
     const ids = out.peers.map((p) => p.sessionId);
     expect(ids).toContain(IDS.wsA);
@@ -66,7 +64,7 @@ describe('SwarmDiscoveryService (unrestricted discovery + accurate canMessage)',
 
   it('Task subagent can discover workstreams and owner, with canMessage=false on every peer', async () => {
     const gw = buildStandardFixture();
-    const svc = new SwarmDiscoveryService(gw, new IdentityResolver(gw), BASE_POLICY);
+    const svc = new SwarmDiscoveryService(gw, new IdentityResolver(gw));
     const out = await svc.discover({ callerId: IDS.taskOfA1 });
     expect(out.peers.map((p) => p.sessionId)).toContain(IDS.agentA1);
     expect(out.peers.map((p) => p.sessionId)).toContain(IDS.wsA);
@@ -75,7 +73,7 @@ describe('SwarmDiscoveryService (unrestricted discovery + accurate canMessage)',
 
   it('SpawnAgent discovers own orchestrator and non-archived siblings by default, and can discover other workstreams via query/scope with canMessage=false', async () => {
     const gw = buildStandardFixture();
-    const svc = new SwarmDiscoveryService(gw, new IdentityResolver(gw), BASE_POLICY);
+    const svc = new SwarmDiscoveryService(gw, new IdentityResolver(gw));
     const out = await svc.discover({ callerId: IDS.agentA1 });
     expect(out.peers.map((p) => p.sessionId)).toEqual([IDS.wsA, IDS.agentA2]);
     expect(out.peers.every((p) => p.canMessage)).toBe(true);
@@ -96,7 +94,7 @@ describe('SwarmDiscoveryService (unrestricted discovery + accurate canMessage)',
       kind: i === 20 ? 'pull_request' : 'link',
     }));
 
-    const svc = new SwarmDiscoveryService(gw, new IdentityResolver(gw), BASE_POLICY);
+    const svc = new SwarmDiscoveryService(gw, new IdentityResolver(gw));
     const out = await svc.discover({ callerId: IDS.wsA });
     const byId = new Map(out.peers.map((p) => [p.sessionId, p]));
     expect(byId.get(IDS.agentA1)?.relationship).toBe('own_agent');

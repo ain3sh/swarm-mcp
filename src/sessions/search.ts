@@ -14,7 +14,6 @@ import {
   type SessionIdentity,
   type SessionKind,
   type SessionStatus,
-  type SwarmPolicyConfig,
 } from '../core/types.js';
 
 export interface SearchSessionsInput {
@@ -264,8 +263,7 @@ function scoreCandidate(params: {
 export class SwarmSearchService {
   constructor(
     private readonly gateway: FactoryGateway,
-    private readonly identity: IdentityResolver,
-    private readonly policyConfig: SwarmPolicyConfig
+    private readonly identity: IdentityResolver
   ) {}
 
   private async hydrateSessions(
@@ -591,7 +589,7 @@ export class SwarmSearchService {
 
       const { artifacts, artifactCount } = compactArtifacts(session.artifacts, 8);
       const canMessage = caller
-        ? authorize(caller, 'post', { kind: 'dm', peer: session }, this.policyConfig).allowed
+        ? authorize(caller, 'post', { kind: 'dm', peer: session }).allowed
         : undefined;
       ranked.push({
         sessionId: session.sessionId,
