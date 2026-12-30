@@ -39,9 +39,9 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
   const identity = new IdentityResolver(gateway);
   const boardStore = new ContextSpaceBoardStore(gateway, randomUUID);
   const delivery = new DeliverySink(gateway);
-  const messaging = new SwarmMessagingService(identity, boardStore, delivery, config);
-  const discovery = new SwarmDiscoveryService(gateway, identity, config);
-  const search = new SwarmSearchService(gateway, identity, config);
+  const messaging = new SwarmMessagingService(identity, boardStore, delivery);
+  const discovery = new SwarmDiscoveryService(gateway, identity);
+  const search = new SwarmSearchService(gateway, identity);
   const transcripts = new SwarmTranscriptService(gateway, identity);
 
   const server = new McpServer(
@@ -53,19 +53,16 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
       capabilities: {
         tools: {},
       },
-      instructions: 'Check discover or session history before waking a peer. DMs cost a turn. Replies arrive later; use send_message to reply. Plain text stays here.' +
-        (config.enableBoards ? ' Channels: ws:<workstreamId> or ch:<slug>. thread_id is the root post ID. Pages default to 10 records.' : ''),
+      instructions: 'Check discover or session history before waking a peer. DMs cost a turn. Replies arrive later; use send_message to reply. Plain text stays here. Channels: ws:<workstreamId> or ch:<slug>. thread_id is the root post ID. Pages default to 10 records.',
     }
   );
 
-  registerDiscoverTool(server, discovery, config.enableBoards);
+  registerDiscoverTool(server, discovery);
   registerSendMessageTool(server, messaging);
   registerSearchSessionsTool(server, search);
   registerReadSessionTool(server, transcripts);
 
-  if (config.enableBoards) {
-    registerBoardTools(server, messaging);
-  }
+  registerBoardTools(server, messaging);
 
   return {
     server,

@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { FactoryApiError } from '../core/gateway.js';
 import { classifySession, IdentityResolver } from '../core/identity.js';
-import { workstreamChannelId, type SwarmPolicyConfig } from '../core/types.js';
+import { workstreamChannelId } from '../core/types.js';
 import { ContextSpaceBoardStore } from '../messaging/board-store.js';
 import { buildApiSender, DeliverySink, formatSwarmEnvelope } from '../messaging/envelope.js';
 import { SwarmMessagingService } from '../messaging/service.js';
@@ -57,21 +57,17 @@ describe('Delivery envelope and sender attribution', () => {
 });
 
 describe('SwarmMessagingService', () => {
-  function setup(policyOverrides?: Partial<SwarmPolicyConfig>) {
+  function setup() {
     const gw = buildStandardFixture();
     const identity = new IdentityResolver(gw);
     const boardStore = new ContextSpaceBoardStore(gw, randomUUID);
     const delivery = new DeliverySink(gw);
-    const cfg: SwarmPolicyConfig = {
-      enableBoards: true,
-      ...policyOverrides,
-    };
-    const svc = new SwarmMessagingService(identity, boardStore, delivery, cfg);
+    const svc = new SwarmMessagingService(identity, boardStore, delivery);
     return { gw, svc, boardStore };
   }
 
   it('delivers 1:1 DMs between sibling SpawnAgents (accepting UUID or session URL) with clean envelope and attribution', async () => {
-    const { gw, svc } = setup({ enableBoards: false });
+    const { gw, svc } = setup();
     const sent = await svc.sendMessage({
       callerId: IDS.agentA1,
       to: `https://app.factory.ai/sessions/${IDS.agentA2}`,
@@ -88,7 +84,7 @@ describe('SwarmMessagingService', () => {
   });
 
   it('throws on failed 1:1 DM delivery instead of silently succeeding', async () => {
-    const { gw, svc } = setup({ enableBoards: false });
+    const { gw, svc } = setup();
     gw.postMessage = async () => {
       throw new FactoryApiError('postMessage', 409, {
         code: 'session_not_running',
@@ -105,7 +101,7 @@ describe('SwarmMessagingService', () => {
   });
 
   it('delivers cross-workstream and intra-workstream DMs directly in one hop', async () => {
-    const { gw, svc } = setup({ enableBoards: false });
+    const { gw, svc } = setup();
     gw.addMessage(IDS.wsB, {
       id: 'human-1',
       role: 'user',
@@ -128,17 +124,13 @@ describe('SwarmMessagingService', () => {
   });
 
   it('rejects non-board targets on browse and invalid targets on sendMessage', async () => {
-    const { svc } = setup({ enableBoards: true });
+    const { svc } = setup();
     await expect(
       svc.sendMessage({ callerId: IDS.agentA1, to: `dm:${IDS.wsB}:${IDS.agentB1}`, body: 'nope' })
     ).rejects.toThrow(/Invalid target.*recipient session UUID/);
     await expect(
       svc.browse(IDS.agentA1, { channel: IDS.agentA2 })
     ).rejects.toThrow(/Invalid target.*Provide a board channel ID: ws:<workstreamId> or ch:<topic>/);
-    const disabled = setup({ enableBoards: false });
-    await expect(
-      disabled.svc.sendMessage({ callerId: IDS.agentA1, to: 'invalid', body: 'nope' })
-    ).rejects.toThrow(/Provide a recipient session UUID\.$/);
   });
 
   it('lists topics even for a workstream without a space, never routing its own posts there', async () => {
@@ -152,7 +144,7 @@ describe('SwarmMessagingService', () => {
   });
 
   it('resolves topics once per send and never creates or guesses an organization space', async () => {
-    const { svc, gw } = setup({ enableBoards: true });
+    const { svc, gw } = setup();
     const callerId = IDS.wsA;
     const target = 'ch:deploy';
     const send = () => svc.post({ callerId, channel: target, body: 'Ready' });
@@ -179,7 +171,7 @@ describe('SwarmMessagingService', () => {
   });
 
   it('uses the lead’s space even when a writer has stale metadata', async () => {
-    const { svc, gw } = setup({ enableBoards: true });
+    const { svc, gw } = setup();
     gw.addSession(makeAgent(IDS.agentA1, IDS.wsA, 'Worker', { spaceId: 'outdated' }));
     const target = workstreamChannelId(IDS.wsA);
     await svc.post({ callerId: IDS.agentA1, channel: target, body: 'Ready' });
@@ -352,7 +344,7 @@ describe('SwarmMessagingService', () => {
   });
 
   it('returns committed human and session IDs if the wake audience cannot be read', async () => {
-    const { boardStore, gw, svc } = setup({ enableBoards: true });
+    const { boardStore, gw, svc } = setup();
     const channel = workstreamChannelId(IDS.wsA);
     const list = gw.listContextDocuments.bind(gw);
     gw.listContextDocuments = async (spaceId, prefix, include) => {
@@ -369,7 +361,7 @@ describe('SwarmMessagingService', () => {
   });
 
   it('board pub/sub wakes only wake subscribers, keeps passive readers quiet, and respects explicit thread follows', async () => {
-    const { gw, svc } = setup({ enableBoards: true });
+    const { gw, svc } = setup();
     const wsBoard = workstreamChannelId(IDS.wsA);
 
     await svc.follow(IDS.agentA2, wsBoard, 'passive');

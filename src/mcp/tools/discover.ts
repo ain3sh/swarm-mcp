@@ -13,23 +13,15 @@ import {
 
 export function registerDiscoverTool(
   server: McpServer,
-  discovery: SwarmDiscoveryService,
-  enableBoards: boolean
+  discovery: SwarmDiscoveryService
 ): void {
-  const callerSchema = enableBoards
-    ? z.object({
-        sessionId: z.string(),
-        kind: sessionKindSchema,
-        title: z.string(),
-        workstreamId: z.string().optional(),
-        boardChannel: z.string().optional(),
-      })
-    : z.object({
-        sessionId: z.string(),
-        kind: sessionKindSchema,
-        title: z.string(),
-        workstreamId: z.string().optional(),
-      });
+  const callerSchema = z.object({
+    sessionId: z.string(),
+    kind: sessionKindSchema,
+    title: z.string(),
+    workstreamId: z.string().optional(),
+    boardChannel: z.string().optional(),
+  });
 
   server.registerTool(
     'discover',

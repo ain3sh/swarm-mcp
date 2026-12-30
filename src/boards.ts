@@ -4,7 +4,7 @@ import { parseArgs } from 'node:util';
 import { z } from 'zod';
 
 import { SdkFactoryGateway, type FactoryGateway } from './core/gateway.js';
-import { BOARDS_DISABLED, loadConfigFromEnv, POST_KINDS } from './core/types.js';
+import { loadConfigFromEnv, POST_KINDS } from './core/types.js';
 import { formatInspection, inspectInput, pageOptions } from './mcp/tools/boards.js';
 import { ContextSpaceBoardStore } from './messaging/board-store.js';
 
@@ -40,7 +40,6 @@ export async function runBoards(args: string[], env: NodeJS.ProcessEnv, gateway?
   if (command !== 'inspect' && command !== 'post') throw new Error(help);
 
   const config = loadConfigFromEnv(env);
-  if (!config.enableBoards) throw new Error(BOARDS_DISABLED);
   const store = new ContextSpaceBoardStore(gateway ?? new SdkFactoryGateway(config), randomUUID);
   const common = { args: rest, allowPositionals: true } as const;
   const filters = { thread: text, kind: text };

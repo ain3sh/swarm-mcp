@@ -11,7 +11,6 @@ import {
   type ParsedChannel,
   type DeliveryMode,
   type SessionIdentity,
-  type SwarmPolicyConfig,
 } from '../core/types.js';
 import {
   Bookmarks, pageSize, project, projectChannel, type BrowsePage, type ListedChannel,
@@ -44,8 +43,7 @@ export class SwarmMessagingService {
   constructor(
     private readonly identity: IdentityResolver,
     private readonly boardStore: ContextSpaceBoardStore,
-    private readonly delivery: DeliverySink,
-    private readonly policyConfig: SwarmPolicyConfig
+    private readonly delivery: DeliverySink
   ) {}
 
   private async boardCaller(callerId: string) {
@@ -55,7 +53,7 @@ export class SwarmMessagingService {
   }
 
   private authorizeBoard(caller: SessionIdentity, channel: ParsedChannel, action: PolicyAction) {
-    const decision = authorize(caller, action, channel, this.policyConfig);
+    const decision = authorize(caller, action, channel);
     if (!decision.allowed) throw new Error(`Policy denied: ${decision.reason}`);
     return channel;
   }
@@ -70,7 +68,7 @@ export class SwarmMessagingService {
 
     if (!UUID_RE.test(rawTarget)) throw new Error('Invalid target. Provide a recipient session UUID.');
     const peer = await this.identity.resolveRequired(rawTarget, 'Recipient');
-    const decision = authorize(caller, 'post', { kind: 'dm', peer }, this.policyConfig);
+    const decision = authorize(caller, 'post', { kind: 'dm', peer });
     if (!decision.allowed) {
       throw new Error(`Policy denied: ${decision.reason}`);
     }
@@ -194,9 +192,9 @@ export class SwarmMessagingService {
   }
 
   private async listChannels(caller: SessionIdentity): Promise<ListedChannel[]> {
-    const includeTopics = canUseTopics(caller, this.policyConfig);
+    const includeTopics = canUseTopics(caller);
     const { workstreamId } = caller;
-    const workstreams = workstreamId && authorize(caller, 'read', { kind: 'ws', workstreamId }, this.policyConfig).allowed
+    const workstreams = workstreamId && authorize(caller, 'read', { kind: 'ws', workstreamId }).allowed
       ? [workstreamId] : [];
     if (!workstreams.length && !includeTopics) throw new Error('No board access for this session.');
     return (await this.boardStore.index(workstreams, includeTopics))

@@ -185,20 +185,9 @@ export type PolicyDecision =
   | { allowed: true }
   | { allowed: false; reason: string };
 
-export interface SwarmPolicyConfig {
-  /** Enable ws:* and ch:* message boards, threads, and pub/sub tools. */
-  enableBoards: boolean;
-}
-
-export interface SwarmConfig extends SwarmPolicyConfig {
+export interface SwarmConfig {
   apiKey: string;
 }
-
-/** `SWARM_BOARDS` values that turn boards off. Unset, or any other value, leaves them on. */
-const BOARDS_OFF = ['0', 'false', 'off'];
-
-export const BOARDS_DISABLED =
-  'Message boards (ws:* / ch:*) are disabled by SWARM_BOARDS. Unset it to enable them.';
 
 export function loadConfigFromEnv(env: Record<string, string | undefined>): SwarmConfig {
   const apiKey = env.FACTORY_API_KEY?.trim();
@@ -207,8 +196,5 @@ export function loadConfigFromEnv(env: Record<string, string | undefined>): Swar
       'FACTORY_API_KEY is required. Set it in your MCP server env or shell environment.'
     );
   }
-  return {
-    apiKey,
-    enableBoards: !BOARDS_OFF.includes(env.SWARM_BOARDS ?? ''),
-  };
+  return { apiKey };
 }

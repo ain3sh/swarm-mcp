@@ -1,10 +1,8 @@
-import {
-  BOARDS_DISABLED,
-  type PolicyAction,
-  type PolicyDecision,
-  type PolicyTarget,
-  type SessionIdentity,
-  type SwarmPolicyConfig,
+import type {
+  PolicyAction,
+  PolicyDecision,
+  PolicyTarget,
+  SessionIdentity,
 } from './types.js';
 
 function deny(reason: string): PolicyDecision {
@@ -13,8 +11,8 @@ function deny(reason: string): PolicyDecision {
 
 const ALLOW: PolicyDecision = { allowed: true };
 
-export function canUseTopics(caller: SessionIdentity, config: SwarmPolicyConfig): boolean {
-  return config.enableBoards && (caller.kind === 'orchestrator' || caller.kind === 'session');
+export function canUseTopics(caller: SessionIdentity): boolean {
+  return caller.kind === 'orchestrator' || caller.kind === 'session';
 }
 
 /**
@@ -24,7 +22,7 @@ export function canUseTopics(caller: SessionIdentity, config: SwarmPolicyConfig)
  *     non-archived sibling SpawnAgents in same workstream, and own `ws:<id>` board).
  *   - Orchestrator: own non-archived SpawnAgents, other owned workstream orchestrators,
  *     and any non-archived plain session (never another workstream's SpawnAgent children
- *     or Task subagents); plus own `ws:<id>` and `ch:*` boards when enabled.
+ *     or Task subagents); plus own `ws:<id>` and `ch:*` boards.
  *   - Plain regular session (`session`): same cross-session reach as an orchestrator —
  *     can message owned workstream orchestrators and any non-archived plain session, but
  *     never a workstream's SpawnAgent children or Task subagents; plus `ch:*` boards.
@@ -32,8 +30,7 @@ export function canUseTopics(caller: SessionIdentity, config: SwarmPolicyConfig)
 export function authorize(
   caller: SessionIdentity,
   action: PolicyAction,
-  target: PolicyTarget,
-  config: SwarmPolicyConfig
+  target: PolicyTarget
 ): PolicyDecision {
   if (caller.kind === 'task') {
     return deny('Task subagents cannot use swarm messaging.');
@@ -96,10 +93,6 @@ export function authorize(
   }
 
   // Board / channel primitives (`ws:*` and `ch:*`).
-  if (!config.enableBoards) {
-    return deny(BOARDS_DISABLED);
-  }
-
   if (target.kind === 'ws') {
     const callerWs = caller.kind === 'orchestrator'
       ? (caller.workstreamId ?? caller.sessionId)
@@ -113,7 +106,7 @@ export function authorize(
   }
 
   // Named topic / pub-sub channels (`ch:*`): orchestrators and plain sessions (not intra-workstream SpawnAgents).
-  if (canUseTopics(caller, config)) {
+  if (canUseTopics(caller)) {
     return ALLOW;
   }
   return deny(
