@@ -312,9 +312,12 @@ function normalizeRawSession(raw: Record<string, unknown>): RawSession {
   };
 }
 
+const contextHostSchema = z.object({ premBaseHostV2: z.string().url() });
+
 export class SdkFactoryGateway implements FactoryGateway {
   private readonly client: ReturnType<typeof createFactoryClient>;
   private readonly apiKey: string;
+  private contextBaseUrl: string | undefined;
 
   constructor(options: { apiKey: string }) {
     this.apiKey = options.apiKey;
@@ -324,11 +327,14 @@ export class SdkFactoryGateway implements FactoryGateway {
     });
   }
 
-  private contextOpts(): { apiKey: string; baseUrl: string } {
-    return {
-      apiKey: this.apiKey,
-      baseUrl: DEFAULT_BASE_URL,
-    };
+  /** The hosted API does not serve `/api/context`; whoami names the organization's host that does. */
+  private async contextOpts(): Promise<{ apiKey: string; baseUrl: string }> {
+    if (this.contextBaseUrl === undefined) {
+      const host = contextHostSchema.safeParse(await this.getWhoami());
+      if (!host.success) throw new Error('Factory named no Context Spaces host for this organization.');
+      this.contextBaseUrl = host.data.premBaseHostV2.replace(/\/+$/, '');
+    }
+    return { apiKey: this.apiKey, baseUrl: this.contextBaseUrl };
   }
 
   async getWhoami() {
@@ -555,7 +561,7 @@ export class SdkFactoryGateway implements FactoryGateway {
     do {
       const res = await context(
         'listContextSpaces',
-        listContextSpaces({ ...this.contextOpts(), limit: 100, ...(cursor ? { cursor } : {}) })
+        listContextSpaces({ ...(await this.contextOpts()), limit: 100, ...(cursor ? { cursor } : {}) })
       );
       spaces.push(...res.items);
       cursor = res.nextCursor ?? undefined;
@@ -570,7 +576,7 @@ export class SdkFactoryGateway implements FactoryGateway {
       const res = await context(
         'listContextDocuments',
         listContextDocuments({
-          ...this.contextOpts(),
+          ...(await this.contextOpts()),
           spaceId,
           limit: 100,
           ...(pathPrefix ? { pathPrefix } : {}),
@@ -592,7 +598,7 @@ export class SdkFactoryGateway implements FactoryGateway {
     const res = await orAbsent(
       context(
         'getContextDocumentByPath',
-        getContextDocumentByPath({ ...this.contextOpts(), spaceId, path: docPath })
+        getContextDocumentByPath({ ...(await this.contextOpts()), spaceId, path: docPath })
       )
     );
     if (res === null) return null;
@@ -606,7 +612,7 @@ export class SdkFactoryGateway implements FactoryGateway {
   ): Promise<ContextDocMeta> {
     const res = await context(
       'createContextDocument',
-      createContextDocument({ ...this.contextOpts(), spaceId, path: docPath, body })
+      createContextDocument({ ...(await this.contextOpts()), spaceId, path: docPath, body })
     );
     return { id: res.id, path: res.path, version: res.version, createdAt: res.createdAt };
   }
@@ -620,7 +626,7 @@ export class SdkFactoryGateway implements FactoryGateway {
     const res = await context(
       'updateContextDocument',
       updateContextDocument({
-        ...this.contextOpts(),
+        ...(await this.contextOpts()),
         spaceId,
         documentId,
         expectedVersion,

@@ -4,9 +4,19 @@ import { FactoryApiError, SdkFactoryGateway } from '../core/gateway.js';
 
 const SESSION_ID = '44444444-4444-4444-8444-444444444441';
 
-/** Makes Factory answer every request with a problem-details body. */
+const CONTEXT_HOST = 'context.example.com';
+
+/** Stubs Factory: whoami names the Context Spaces host, and `answer` handles every other request. */
+function factory(answer: (url: URL) => Response, whoami: object = { premBaseHostV2: `https://${CONTEXT_HOST}/` }): void {
+  vi.stubGlobal('fetch', async (...request: Parameters<typeof fetch>) => {
+    const url = new URL(new Request(...request).url);
+    return url.pathname === '/api/cli/whoami' ? Response.json({ userId: 'user', orgId: 'org', ...whoami }) : answer(url);
+  });
+}
+
+/** Makes Factory answer every request but whoami with a problem-details body. */
 function factoryAnswers(status: number, problem: { title: string; detail: string; code?: string }): void {
-  vi.stubGlobal('fetch', async () =>
+  factory(() =>
     Response.json({ status, ...problem }, { status, headers: { 'Content-Type': 'application/problem+json' } })
   );
 }
@@ -63,6 +73,25 @@ describe('SdkFactoryGateway', () => {
 
     expect(refusal).toBeInstanceOf(FactoryApiError);
     expect(refusal).toMatchObject({ status: 409, code: 'version_conflict' });
+  });
+
+  it('sends Context Spaces calls to the host whoami names, asking once', async () => {
+    const seen: string[] = [];
+    factory((url) => {
+      seen.push(url.host);
+      return Response.json({ items: [] });
+    });
+    const gateway = new SdkFactoryGateway({ apiKey: 'fk-test' });
+    await gateway.listContextSpaces();
+    await gateway.listContextDocuments('space-1');
+    expect(seen).toEqual([CONTEXT_HOST, CONTEXT_HOST]);
+
+    const asked = vi.fn(() => Response.json({ items: [] }));
+    factory(asked, {});
+    await expect(new SdkFactoryGateway({ apiKey: 'fk-test' }).listContextSpaces()).rejects.toThrow(/no Context Spaces host/);
+    expect(asked).not.toHaveBeenCalled();
+    await gateway.listContextSpaces();
+    expect(asked).toHaveBeenCalledTimes(1);
   });
 
   it('reads a missing context document as null', async () => {
