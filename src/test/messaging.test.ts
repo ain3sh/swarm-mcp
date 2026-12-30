@@ -150,6 +150,10 @@ describe('SwarmMessagingService', () => {
 
     const followUp = await svc.sendMessage({ callerId: IDS.wsA, to, threadId, body: 'Confirmed.' });
     expect(followUp.deliveries.map(d => d.recipientId)).toEqual([IDS.agentA2]);
+
+    const page = { callerId: IDS.agentA1, target: to, threadId, limit: 1 };
+    expect((await svc.readMessages(page)).messages.map(m => m.id)).toEqual([post.messageId]);
+    expect((await svc.readMessages(page)).messages.map(m => m.id)).toEqual([reply.messageId]);
   });
 
   it('board pub/sub wakes only wake subscribers, keeps passive readers quiet, and auto-subscribes thread participants', async () => {

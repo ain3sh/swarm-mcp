@@ -174,16 +174,15 @@ export class SwarmMessagingService {
       ...(spaceIdHint ? { spaceIdHint } : {}),
     });
 
-    // Replying to a thread (or starting one with expectReply) auto-subscribes the
-    // author to that thread with `wake` so follow-ups reach participants without
-    // waking passive readers of the parent channel.
     const effectiveThreadId = stored.threadId ?? stored.id;
-    if (stored.threadId || stored.expectReply) {
+    const wake = stored.threadId !== undefined || stored.expectReply;
+    // A passive subscription keeps the author's read cursor. Explicit false opts out entirely.
+    if (wake || input.expectReply === undefined) {
       await this.boardStore.upsertSubscription({
         channelId: parsed.id,
         threadId: effectiveThreadId,
         sessionId: caller.sessionId,
-        delivery: 'wake',
+        delivery: wake ? 'wake' : 'passive',
         ...(spaceIdHint ? { spaceIdHint } : {}),
       });
     }

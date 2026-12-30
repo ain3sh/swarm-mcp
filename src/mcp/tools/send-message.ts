@@ -61,7 +61,7 @@ export function registerSendMessageTool(
             expect_reply: z
               .boolean()
               .optional()
-              .describe('Board posts only: default false. Set true to wake on replies to a new post. Thread replies always subscribe you to follow-ups.'),
+              .describe('Board posts only: default false. Omit for a passive thread cursor, set true to wake on replies, or set false to skip subscribing. Thread replies always subscribe you to follow-ups.'),
             topic: z
               .string()
               .trim()
