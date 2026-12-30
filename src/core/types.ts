@@ -1,3 +1,6 @@
+/** The package version both MCP servers announce. */
+export const SERVER_VERSION = '0.1.0';
+
 export type SessionKind = 'task' | 'agent' | 'orchestrator' | 'session';
 export type SessionStatus = 'idle' | 'pending' | 'running';
 export const WORKSTREAM_ACCESS = ['owner', 'member'] as const;
@@ -60,6 +63,36 @@ export function normalizeSessionId(raw: string): string {
   return match ? match[1]! : trimmed;
 }
 
+/** Where a run executes: a fresh computer built from an environment, a new session on a computer, or a follow-up in a session. */
+export type RunTarget =
+  | { kind: 'environment'; environmentId: string }
+  | { kind: 'computer'; computerId: string }
+  | { kind: 'session'; sessionId: string };
+
+/** A prompt a session is blocked on, in the fields the caller needs to answer it by `requestId`. */
+export type SessionRequest =
+  | {
+      type: 'permission';
+      requestId: string;
+      actions: Array<{ tool: string; confirmationType: string; input: Record<string, unknown> }>;
+      options: Array<{ label: string; value: string }>;
+    }
+  | {
+      type: 'ask-user';
+      requestId: string;
+      questions: Array<{ index: number; topic: string; question: string; options: string[]; multiSelect?: boolean }>;
+    };
+
+/** An answer to a `SessionRequest`: `answers` or `cancelled` for `ask-user`, `selectedOption` for `permission`. */
+export type RequestResponse =
+  | { answers: Array<{ index: number; question: string; answer: string }> }
+  | { cancelled: true }
+  | { selectedOption: string };
+
+export function sessionUrl(sessionId: string): string {
+  return `https://app.factory.ai/sessions/${sessionId}`;
+}
+
 export function formatIsoTimestamp(ms: number): string {
   return Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : new Date(0).toISOString();
 }
@@ -112,8 +145,12 @@ export function compactArtifacts(
   if (artifacts.length <= maxItems) {
     return { artifacts: [...artifacts], artifactCount: artifacts.length };
   }
-  const sorted = [...artifacts].sort((a, b) => ARTIFACT_PRIORITY(a) - ARTIFACT_PRIORITY(b));
-  return { artifacts: sorted.slice(0, maxItems), artifactCount: artifacts.length };
+  return { artifacts: rankArtifacts(artifacts).slice(0, maxItems), artifactCount: artifacts.length };
+}
+
+/** Orders artifacts PRs first, then issues, documents and other links, keeping Factory's order within each group. */
+export function rankArtifacts(artifacts: readonly SessionArtifact[]): SessionArtifact[] {
+  return artifacts.toSorted((a, b) => ARTIFACT_PRIORITY(a) - ARTIFACT_PRIORITY(b));
 }
 
 export interface ChannelRecord {

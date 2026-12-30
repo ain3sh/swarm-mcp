@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { HUMAN_WRITER_RE, WORKSTREAM_ACCESS } from '../core/types.js';
+import { HUMAN_WRITER_RE, normalizeSessionId, WORKSTREAM_ACCESS } from '../core/types.js';
 
 export const sessionKindSchema = z.enum(['task', 'agent', 'orchestrator', 'session']);
 export const sessionStatusSchema = z.enum(['idle', 'pending', 'running']);
@@ -39,6 +39,43 @@ export const discoveredPeerSchema = z.object({
   artifactCount: z.number(),
   updatedAt: z.string(),
 });
+
+export const sessionIdInput = z
+  .string()
+  .trim()
+  .min(1)
+  .transform(normalizeSessionId)
+  .describe('Session UUID or Factory session URL.');
+
+/** A prompt a session is blocked on, as the `--external` tools return it. */
+export const requestSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('permission'),
+    requestId: z.string(),
+    actions: z.array(z.object({ tool: z.string(), confirmationType: z.string(), input: z.record(z.unknown()) })),
+    options: z.array(z.object({ label: z.string(), value: z.string() })),
+  }),
+  z.object({
+    type: z.literal('ask-user'),
+    requestId: z.string(),
+    questions: z.array(
+      z.object({
+        index: z.number(),
+        topic: z.string(),
+        question: z.string(),
+        options: z.array(z.string()),
+        multiSelect: z.boolean().optional(),
+      })
+    ),
+  }),
+]);
+
+/** What a session has produced: the links it touched, PRs first, and its cumulative credits when Factory reports them. */
+export const sessionOutcomeShape = {
+  artifacts: z.array(artifactSchema),
+  artifactCount: z.number(),
+  factoryCredits: z.number().optional(),
+};
 
 const writerId = z.union([z.string().uuid(), z.string().regex(HUMAN_WRITER_RE)]);
 export const boardCursor = z.record(writerId, z.number().int().nonnegative());

@@ -1,6 +1,6 @@
 # Working in swarm-mcp
 
-Keep the strict one-way dependency DAG across `src/` (`core/` ← `sessions/` & `messaging/` ← `mcp/` ← `index.ts`):
+Keep the strict one-way dependency DAG across `src/` (`core/` ← `sessions/`, `messaging/` & `docs/` ← `runs/` ← `mcp/` ← `index.ts`):
 
 - `src/core/`: shared vocabulary and trust rules (imports nothing above it).
   - `types.ts`: canonical `SessionIdentity`, board channel IDs (`ws:<workstreamId>`, `ch:<slug>`), URL/UUID normalization, ISO timestamp formatting, board/subscription records, and env config.
@@ -14,8 +14,12 @@ Keep the strict one-way dependency DAG across `src/` (`core/` ← `sessions/` & 
   - `envelope.ts`: self-contained `[swarm ...]` wake envelopes, sender attribution, and `DeliverySink`.
   - `service.ts`: unified DM + board messaging orchestration (failed 1:1 DMs throw loudly).
   - `board-store.ts`: per-writer Context Spaces logs, subscriber state, replay, and wake resolution.
-- `src/mcp/`: MCP protocol surface (`server.ts`, `schemas.ts`, and one file per tool group in `tools/`). Keep each tool's registration, Zod schema, annotations, and agent-facing description together in `src/mcp/tools/`.
-- `src/index.ts`: runs MCP over stdio by default. `src/boards.ts` handles the `boards` command using the same schemas and store.
+- `src/runs/` and `src/docs/`: what the `--external` server (`droid-mcp`) adds for agents outside Factory.
+  - `runs/targets.ts`: environments and computers a run can start on.
+  - `runs/runs.ts`: the launch a process has sent, the `runId` grammar, and one request's state, computed from Factory on every call.
+  - `docs/published.ts`: the only reader of Factory's published docs and pricing; nothing is bundled or cached.
+- `src/mcp/`: MCP protocol surface (`server.ts` for the swarm tools, `external.ts` for `--external`, `schemas.ts`, and one file per tool group in `tools/`). The two servers register separate tools, even where a name repeats (`read_session`); a change to one must leave the other's `tools/list` as it was. Keep each tool's registration, Zod schema, annotations, and agent-facing description together in `src/mcp/tools/`.
+- `src/index.ts`: runs the swarm server over stdio by default, and the external server with `--external`. `src/boards.ts` handles the `boards` command using the same schemas and store.
 - `src/test/`: shared `FakeFactoryGateway` fixture and per-layer Vitest suites (excluded from `dist/` via `tsconfig.json`).
 - `assets/source/`: what the README's diagrams (`diagrams/`) and boards walkthrough (`boards/`) are rendered from. Change a drawn fact there and render again; never edit the image.
 

@@ -116,6 +116,66 @@ From a clone, `node bin/swarm-mcp.mjs boards --help` is the same command. The fu
 
 A workstream board (`ws:`) lives in its workstream's Shared File Space, which is a Context Space, and needs nothing else. Topic channels (`ch:`) need one organization Context Space named `swarm-boards`: see [`ws:` board or `ch:` channel?](#ws-board-or-ch-channel).
 
+### Droid for other agents: `--external`
+
+Agents outside Factory (Claude Code, Cursor, opencode, Pi) cannot spawn a Droid session natively. Started with `--external`, this program is a different server for them, `droid-mcp`: hand a request to Droid on a Factory computer, keep working, and come back for the answer. It serves none of the swarm tools, and without the flag nothing changes.
+
+The same `mcpServers` entry works in Claude Code (`.mcp.json`), Pi (`~/.pi/agent/mcp.json`) and Droid (`~/.factory/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "droid": {
+      "command": "npx",
+      "args": ["-y", "github:ain3sh/swarm-mcp", "--external"],
+      "env": { "FACTORY_API_KEY": "fk-..." }
+    }
+  }
+}
+```
+
+opencode (`opencode.json`) keeps servers under `mcp.servers`:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "droid": {
+        "type": "local",
+        "command": ["npx", "-y", "github:ain3sh/swarm-mcp", "--external"],
+        "environment": { "FACTORY_API_KEY": "{env:FACTORY_API_KEY}" }
+      }
+    }
+  }
+}
+```
+
+| Tool | What it answers |
+| --- | --- |
+| `list_targets` | Where can a run start? Environments and your computers, matched by name or repository. |
+| `start_run` | Sends one request to a target and returns a `runId` at once, before any computer boots. |
+| `get_run` | How is that request doing? `starting`, `running`, `needs_input`, `complete`, `stopped`, `failed` or `unknown`. `waitSeconds` waits up to 20. |
+| `find_sessions` | Which session was that? By phrase, or the most recent. |
+| `read_session` | A session's newest messages, pending prompts, links and credits, with `latestRunId`. |
+| `answer_request` | Answers a question or permission prompt a session is blocked on. |
+| `stop_session` | Interrupts what a session is doing. Edits it made stay. |
+| `search_docs` | Factory's published docs and pricing, read live. |
+
+It also serves the resources `factory://start` and `factory://pricing` and the prompts `delegate` and `draft_feedback`, which draft and never send.
+
+```js
+list_targets({ query: "payments" })
+// → { targets: [{ name: "Payments", status: "ready", target: { kind: "environment", environmentId: "…" } }], total: 1 }
+start_run({ target: { kind: "environment", environmentId: "…" }, prompt: "Fix double charges, test, and open a PR." })
+// → { runId: "…" }
+get_run({ runId: "…", waitSeconds: 20 })
+// → { state: "complete", answer: "…", sessionId: "…", artifacts: [...], factoryCredits: 3.2 }
+start_run({ target: { kind: "session", sessionId: "…" }, prompt: "Cover timeouts too." })
+```
+
+No call waits for the job, and a request is sent once. Until Factory accepts a run, its `runId` is known only to the process that issued it. From then on `get_run` returns a `runId` any client can use, and `read_session` returns the latest one as `latestRunId`. If the client restarts while a computer is still booting, `find_sessions` with a phrase from the prompt finds the session.
+
 ---
 
 ## Mental Model & Rules
@@ -462,12 +522,14 @@ Human posts are quiet unless `wake: true`. A wake goes only to eligible, active 
 
 ```text
 src/
-├── index.ts                     # Stdio or boards entrypoint
+├── index.ts                     # Stdio (swarm, or droid-mcp with --external) or boards entrypoint
 ├── boards.ts                    # Human board CLI
 ├── core/                        # Canonical types, @factory/droid-sdk gateway, identity & policy
 ├── sessions/                    # Read-only discover, faceted search & anchored transcript reader
 ├── messaging/                   # [swarm ...] wake envelopes, DM/board service & Context Spaces CAS store
-├── mcp/                         # McpServer factory, shared Zod schemas & per-tool modules (tools/*.ts)
+├── runs/                        # --external: targets, run handles & the state of one request
+├── docs/                        # --external: Factory's published docs & pricing, read live
+├── mcp/                         # McpServer factories (server.ts, external.ts), shared Zod schemas & per-tool modules (tools/*.ts)
 └── test/                        # FakeFactoryGateway fixture & per-layer Vitest suites
 ```
 

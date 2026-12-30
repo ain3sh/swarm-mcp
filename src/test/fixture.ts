@@ -2,22 +2,29 @@ import { randomUUID } from 'node:crypto';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import {
   FactoryApiError,
   type ContextDoc,
   type ContextDocMeta,
   type ContextSpaceInfo,
+  type ExecuteDroidTurnParams,
   type FactoryGateway,
   type PostMessageOutput,
   type PostMessageParams,
   type RawChildSession,
+  type RawComputer,
+  type RawEnvironment,
   type RawHomeWorkstream,
   type RawMessage,
   type RawSearchSessionResult,
   type RawSession,
 } from '../core/gateway.js';
+import type { RequestResponse, SessionRequest } from '../core/types.js';
+import { createExternalMcpServer } from '../mcp/external.js';
 import { createSwarmMcpServer } from '../mcp/server.js';
+import type { Clock } from '../runs/runs.js';
 
 export const IDS = {
   wsA: '11111111-1111-4111-8111-111111111111',
@@ -122,6 +129,15 @@ export class FakeFactoryGateway implements FactoryGateway {
   readonly transcripts = new Map<string, RawMessage[]>();
   readonly postedMessages: PostMessageParams[] = [];
 
+  readonly environments: RawEnvironment[] = [];
+  readonly computers: RawComputer[] = [];
+  readonly elicitations = new Map<string, SessionRequest[]>();
+  readonly launched: ExecuteDroidTurnParams[] = [];
+  readonly answered: Array<{ sessionId: string; requestId: string; response: RequestResponse }> = [];
+  readonly interrupted: string[] = [];
+  /** Factory's verdict on a launch. Replace it to refuse, stall or drop one. */
+  launch: (params: ExecuteDroidTurnParams) => Promise<{ sessionId: string; messageId: string }> =
+    async (params) => this.accept(params);
   readonly spaces = new Map<string, ContextSpaceInfo>();
   readonly docs = new Map<string, StoredDoc>();
   private versionCounter = 1;
@@ -337,6 +353,73 @@ export class FakeFactoryGateway implements FactoryGateway {
     return { sessions: results.slice(0, limit) };
   }
 
+  /** Accepts a launch as Factory does: a new running session, or a follow-up in the target session. */
+  accept({ target, prompt }: ExecuteDroidTurnParams): { sessionId: string; messageId: string } {
+    const sessionId = target.kind === 'session' ? target.sessionId : randomUUID();
+    const session = this.sessions.get(sessionId);
+    if (session) session.status = 'running';
+    else if (target.kind === 'session') {
+      throw new FactoryApiError('executeDroidTurn', 404, { detail: 'Session does not exist.' });
+    } else this.addSession(makeSession({ sessionId, title: prompt.slice(0, 40), status: 'running' }));
+    const messageId = `msg_${randomUUID().slice(0, 8)}`;
+    this.addMessage(sessionId, {
+      id: messageId,
+      role: 'user',
+      content: [{ type: 'text', text: prompt }],
+      createdAt: this.nextTimestamp(),
+    });
+    return { sessionId, messageId };
+  }
+
+  async listEnvironments(): Promise<RawEnvironment[]> {
+    return [...this.environments];
+  }
+
+  async listComputers(): Promise<RawComputer[]> {
+    return [...this.computers];
+  }
+
+  async executeDroidTurn(params: ExecuteDroidTurnParams): Promise<{ sessionId: string; messageId: string }> {
+    this.launched.push(params);
+    return this.launch(params);
+  }
+
+  private requireSession(op: string, sessionId: string): RawSession {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new FactoryApiError(op, 404, { detail: 'Session does not exist.' });
+    return session;
+  }
+
+  async listSessionElicitations(sessionId: string): Promise<SessionRequest[]> {
+    this.requireSession('listSessionElicitations', sessionId);
+    return [...(this.elicitations.get(sessionId) ?? [])];
+  }
+
+  async answerSessionElicitation(
+    sessionId: string,
+    requestId: string,
+    response: RequestResponse
+  ): Promise<{ requestId: string; selectedOption?: string }> {
+    this.requireSession('answerSessionElicitation', sessionId);
+    const pending = this.elicitations.get(sessionId) ?? [];
+    if (!pending.some((request) => request.requestId === requestId)) {
+      throw new FactoryApiError('answerSessionElicitation', 409, {
+        detail: 'This prompt is not pending.',
+        code: 'prompt_not_pending',
+      });
+    }
+    this.elicitations.set(sessionId, pending.filter((request) => request.requestId !== requestId));
+    this.answered.push({ sessionId, requestId, response });
+    return { requestId, ...('selectedOption' in response && { selectedOption: response.selectedOption }) };
+  }
+
+  async interruptSession(sessionId: string): Promise<{ status: RawSession['status'] }> {
+    const session = this.requireSession('interruptSession', sessionId);
+    this.interrupted.push(sessionId);
+    session.status = 'idle';
+    return { status: session.status };
+  }
+
   async listContextSpaces(): Promise<ContextSpaceInfo[]> {
     return [...this.spaces.values()];
   }
@@ -455,6 +538,14 @@ export function buildStandardFixture(): FakeFactoryGateway {
   return gw;
 }
 
+/** An MCP client connected to `server` in memory. */
+export async function connectInMemory(server: McpServer, clientName: string) {
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: clientName, version: '1.0.0' });
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  return { client, close: async () => Promise.all([client.close(), server.close()]) };
+}
+
 /** A real server over the standard fixture, with an MCP client connected to it in memory. */
 export async function connectTestClient() {
   const gw = buildStandardFixture();
@@ -462,8 +553,46 @@ export async function connectTestClient() {
     config: { apiKey: 'fk-test' },
     gateway: gw,
   });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: 'test-droid', version: '1.0.0' });
-  await Promise.all([runtime.server.connect(serverTransport), client.connect(clientTransport)]);
-  return { client, gw, boardStore: runtime.boardStore, close: async () => Promise.all([client.close(), runtime.server.close()]) };
+  return { ...(await connectInMemory(runtime.server, 'test-droid')), gw, boardStore: runtime.boardStore };
+}
+
+/** The `--external` server over an empty fake gateway, with an MCP client connected to it in memory. */
+export async function connectExternalClient(options: { gateway?: FakeFactoryGateway; clock?: Clock } = {}) {
+  const gw = options.gateway ?? new FakeFactoryGateway();
+  const { server } = createExternalMcpServer({
+    config: { apiKey: 'fk-test' },
+    gateway: gw,
+    ...(options.clock && { clock: options.clock }),
+  });
+  return { ...(await connectInMemory(server, 'test-host')), gw };
+}
+
+/** A clock tests move by hand: `sleep` advances it at once, then runs `onSleep` so a test can change the world mid-wait. */
+export class FakeClock implements Clock {
+  private ms = Date.now();
+  readonly slept: number[] = [];
+  onSleep: () => void | Promise<void> = () => {};
+
+  now = (): number => this.ms;
+
+  sleep = async (ms: number): Promise<void> => {
+    this.slept.push(ms);
+    this.ms += ms;
+    await this.onSleep();
+  };
+
+  advance(ms: number): void {
+    this.ms += ms;
+  }
+}
+
+/** A promise a test settles by hand. */
+export function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }

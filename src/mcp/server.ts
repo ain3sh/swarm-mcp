@@ -4,7 +4,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import { SdkFactoryGateway, type FactoryGateway } from '../core/gateway.js';
 import { IdentityResolver } from '../core/identity.js';
-import type { SwarmConfig } from '../core/types.js';
+import { SERVER_VERSION, type SwarmConfig } from '../core/types.js';
 import { ContextSpaceBoardStore } from '../messaging/board-store.js';
 import { DeliverySink } from '../messaging/envelope.js';
 import { SwarmMessagingService } from '../messaging/service.js';
@@ -47,7 +47,7 @@ export function createSwarmMcpServer(deps: SwarmServerDependencies): SwarmRuntim
   const server = new McpServer(
     {
       name: 'swarm-mcp',
-      version: '0.1.0',
+      version: SERVER_VERSION,
     },
     {
       capabilities: {

@@ -8,14 +8,27 @@ import {
 } from '@factory/droid-sdk';
 import {
   DEFAULT_BASE_URL,
+  answerSessionElicitation,
+  type AnswerSessionElicitationRequestBody,
+  type AnswerSessionElicitationResponse,
   createFactoryClient,
+  executeDroidTurn,
+  type ExecuteDroidTurnResponse,
   getMessage,
   getMessages,
   getSession,
   getWhoami,
+  interruptSession,
+  type InterruptSessionResponse,
   listChildSessions,
+  listComputers,
+  type ListComputersResponse,
+  listEnvironments,
+  type ListEnvironmentsResponse,
   listHomeWorkstreams,
   type ListHomeWorkstreamsResponse,
+  listSessionElicitations,
+  type ListSessionElicitationsResponse,
   listSessions,
   listWorkstreams,
   postMessage,
@@ -24,7 +37,14 @@ import {
 } from '@factory/droid-sdk/api';
 import { z } from 'zod';
 
-import type { SessionArtifact, SessionStatus, WorkstreamAccess } from './types.js';
+import type {
+  RequestResponse,
+  RunTarget,
+  SessionArtifact,
+  SessionRequest,
+  SessionStatus,
+  WorkstreamAccess,
+} from './types.js';
 
 export interface RawSessionTag {
   name: string;
@@ -53,6 +73,8 @@ export interface RawSession {
   };
   tags?: RawSessionTag[];
   artifacts?: SessionArtifact[];
+  /** Credits the session and its subagents consumed; absent when Factory does not report usage. */
+  factoryCredits?: number;
 }
 
 export interface RawChildSession {
@@ -104,6 +126,7 @@ export interface RawMessage {
   visibility?: string;
   isUserVisible?: boolean;
   isError?: boolean;
+  endedEarly?: boolean;
 }
 
 export interface RawSearchHit {
@@ -127,6 +150,26 @@ export interface PostMessageOutput {
   messageId: string;
   status: SessionStatus;
   recipientDroidStatus?: SessionStatus;
+}
+
+export interface RawEnvironment {
+  id: string;
+  name: string;
+  status: string;
+  isDefault?: boolean;
+  repositories: string[];
+}
+
+export interface RawComputer {
+  id: string;
+  name: string;
+  status?: string;
+  clonedRepoDirectories?: string[];
+}
+
+export interface ExecuteDroidTurnParams {
+  target: RunTarget;
+  prompt: string;
 }
 
 export interface ContextSpaceInfo {
@@ -193,6 +236,18 @@ export interface FactoryGateway {
     updatedAfter?: number;
     updatedBefore?: number;
   }): Promise<{ sessions: RawSearchSessionResult[] }>;
+
+  // Runs on Factory computers (the `--external` server)
+  listEnvironments(): Promise<RawEnvironment[]>;
+  listComputers(): Promise<RawComputer[]>;
+  executeDroidTurn(params: ExecuteDroidTurnParams): Promise<{ sessionId: string; messageId: string }>;
+  listSessionElicitations(sessionId: string): Promise<SessionRequest[]>;
+  answerSessionElicitation(
+    sessionId: string,
+    requestId: string,
+    response: RequestResponse
+  ): Promise<{ requestId: string; selectedOption?: string }>;
+  interruptSession(sessionId: string): Promise<{ status: SessionStatus }>;
 
   // Factory Context Spaces (cloud-hosted storage for message boards & pub/sub)
   listContextSpaces(): Promise<ContextSpaceInfo[]>;
@@ -309,6 +364,7 @@ function normalizeRawSession(raw: Record<string, unknown>): RawSession {
     ...(settings ? { sessionSettings: settings } : {}),
     ...(Array.isArray(raw.tags) ? { tags: raw.tags as RawSessionTag[] } : {}),
     artifacts: normalizeArtifacts(raw.artifacts),
+    ...(typeof raw.factoryCredits === 'number' ? { factoryCredits: raw.factoryCredits } : {}),
   };
 }
 
@@ -573,6 +629,91 @@ export class SdkFactoryGateway implements FactoryGateway {
     }));
     const data = res as unknown as { sessions?: RawSearchSessionResult[] };
     return { sessions: data.sessions ?? [] };
+  }
+
+  async listEnvironments(): Promise<RawEnvironment[]> {
+    const data = await v0<ListEnvironmentsResponse>('listEnvironments', listEnvironments({ client: this.client }));
+    return data.environments.map(({ id, name, status, isDefault, repositories }) => ({
+      id,
+      name,
+      status,
+      ...(isDefault !== undefined && { isDefault }),
+      repositories: repositories.map(({ url }) => url),
+    }));
+  }
+
+  async listComputers(): Promise<RawComputer[]> {
+    const data = await v0<ListComputersResponse>('listComputers', listComputers({ client: this.client }));
+    return data.computers.map(({ id, name, status, clonedRepoDirectories }) => ({
+      id,
+      name,
+      ...(status !== undefined && { status }),
+      ...(clonedRepoDirectories && { clonedRepoDirectories }),
+    }));
+  }
+
+  async executeDroidTurn(body: ExecuteDroidTurnParams): Promise<{ sessionId: string; messageId: string }> {
+    const { sessionId, messageId } = await v0<ExecuteDroidTurnResponse>('executeDroidTurn', executeDroidTurn({
+      client: this.client,
+      body,
+    }));
+    return { sessionId, messageId };
+  }
+
+  async listSessionElicitations(sessionId: string): Promise<SessionRequest[]> {
+    const data = await v0<ListSessionElicitationsResponse>(
+      'listSessionElicitations',
+      listSessionElicitations({ client: this.client, path: { sessionId } })
+    );
+    return data.elicitations.map((item): SessionRequest =>
+      item.type === 'permission'
+        ? {
+            type: item.type,
+            requestId: item.requestId,
+            actions: item.toolUses.map(({ toolUse, confirmationType }) => ({
+              tool: toolUse.name,
+              confirmationType,
+              input: toolUse.input,
+            })),
+            options: item.options.map(({ label, value }) => ({ label, value })),
+          }
+        : {
+            type: item.type,
+            requestId: item.requestId,
+            questions: item.questions.map(({ index, topic, question, options, multiSelect }) => ({
+              index,
+              topic,
+              question,
+              options,
+              ...(multiSelect !== undefined && { multiSelect }),
+            })),
+          }
+    );
+  }
+
+  async answerSessionElicitation(
+    sessionId: string,
+    requestId: string,
+    response: RequestResponse
+  ): Promise<{ requestId: string; selectedOption?: string }> {
+    const data = await v0<AnswerSessionElicitationResponse>('answerSessionElicitation', answerSessionElicitation({
+      client: this.client,
+      path: { sessionId, requestId },
+      // Factory, not this client, knows which options the prompt offers.
+      body: response as AnswerSessionElicitationRequestBody,
+    }));
+    return {
+      requestId: data.requestId,
+      ...(data.selectedOption !== undefined && { selectedOption: data.selectedOption }),
+    };
+  }
+
+  async interruptSession(sessionId: string): Promise<{ status: SessionStatus }> {
+    const data = await v0<InterruptSessionResponse>(
+      'interruptSession',
+      interruptSession({ client: this.client, path: { sessionId } })
+    );
+    return { status: data.status as SessionStatus };
   }
 
   async listContextSpaces(): Promise<ContextSpaceInfo[]> {

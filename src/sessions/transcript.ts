@@ -104,7 +104,7 @@ function formatSender(msg: RawMessage): string | undefined {
   return undefined;
 }
 
-function detectPageOrder(messages: readonly RawMessage[]): 'asc' | 'desc' {
+export function detectPageOrder(messages: readonly RawMessage[]): 'asc' | 'desc' {
   if (messages.length < 2) return 'asc';
   const first = messages[0]!;
   const last = messages[messages.length - 1]!;
@@ -121,7 +121,7 @@ function detectPageOrder(messages: readonly RawMessage[]): 'asc' | 'desc' {
   return 'asc';
 }
 
-function sortChronological(messages: readonly RawMessage[]): RawMessage[] {
+export function sortChronological(messages: readonly RawMessage[]): RawMessage[] {
   return [...messages].sort((a, b) => {
     if (a.seq !== undefined && b.seq !== undefined && a.seq !== b.seq) return a.seq - b.seq;
     return (a.createdAt ?? 0) - (b.createdAt ?? 0);
