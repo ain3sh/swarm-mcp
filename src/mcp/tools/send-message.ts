@@ -11,8 +11,11 @@ import {
   structuredResult,
 } from '../schemas.js';
 
-export const sendMessageGuidance =
-  'Check `discover`, `read_session`, or GitHub first. Use `send_message` to contact a peer only when they need to change what they do or answer a question those sources cannot. Skip status checks and push or merge FYIs. A DM costs the peer a turn: it queues if they are running and wakes them if idle.';
+export const dmGuidance =
+  'Before a DM, check `discover`, `read_session`, or GitHub first. Use `send_message` to DM a peer only when they need to change course or answer a question those sources cannot. Skip status checks and push or merge FYIs. A DM costs the peer a turn: it queues if they are running and wakes them if idle.';
+
+export const boardGuidance =
+  'On boards (`ws:<workstreamId>` or `ch:<slug>`), use `send_message` to share dead-end hypotheses, traces, and cross-file findings for teammates to read at turn boundaries. Posts notify `wake` subscribers without waking passive readers.';
 
 const messageFields = {
   body: z.string().min(1).max(32_000).describe('Message body.'),
@@ -28,13 +31,10 @@ export function registerSendMessageTool(
   messaging: SwarmMessagingService,
   enableBoards: boolean
 ): void {
-  const target = enableBoards
-    ? 'Send to a session UUID/URL or post to a board (`ws:<workstreamId>` or `ch:<slug>`). Board posts notify only `wake` subscribers.'
-    : 'Send to a session UUID or Factory session URL.';
   const description = [
-    sendMessageGuidance,
-    target,
-    'Replies arrive later as `[swarm ...]` turns, never inline.',
+    dmGuidance,
+    'Send a DM to a session UUID or Factory session URL. DM replies arrive later as `[swarm ...]` turns, never inline.',
+    ...(enableBoards ? [boardGuidance] : []),
     'SpawnAgents are scoped to their workstream; orchestrators and regular sessions can message owned workstream orchestrators and regular sessions (never foreign SpawnAgents or Task subagents). Task subagents cannot send messages.',
   ].join(' ');
 
@@ -61,7 +61,7 @@ export function registerSendMessageTool(
             expect_reply: z
               .boolean()
               .optional()
-              .describe('Board channels only: default true (auto-subscribes you to thread replies).'),
+              .describe('Board posts only: default false. Set true to wake on replies to a new post. Thread replies always subscribe you to follow-ups.'),
             topic: z
               .string()
               .trim()
