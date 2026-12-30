@@ -22,7 +22,7 @@ describe('board replay', () => {
     const updates = vi.spyOn(gw, 'updateContextDocument');
     await Promise.all(ids.map(async sessionId => {
       const store = new ContextSpaceBoardStore(gw, randomUUID);
-      await store.upsertSubscription({ ...board, sessionId, delivery: 'passive' });
+      await store.upsertSubscription({ ...board, sessionId }, { delivery: 'passive' });
       await store.appendMessage(post(sessionId, 'first'));
       await store.appendMessage(post(sessionId, 'second'));
     }));
@@ -49,7 +49,7 @@ describe('board replay', () => {
         const gw = new FakeFactoryGateway();
         const sessionId = IDS.agentA2;
         const open = () => new ContextSpaceBoardStore(gw, randomUUID);
-        const sub = await open().upsertSubscription({ ...board, sessionId, delivery: 'passive' });
+        const sub = await open().upsertSubscription({ ...board, sessionId }, { delivery: 'passive' });
         expect(await open().listSubscribers(board)).toEqual([sub]);
         const sent: string[] = [], read: string[] = [];
         const pull = async (limit: number) => {
@@ -79,7 +79,7 @@ describe('board replay', () => {
       gw.listContextDocuments = scheduler.scheduleFunction(gw.listContextDocuments.bind(gw));
       const clients = [new ContextSpaceBoardStore(gw, randomUUID), new ContextSpaceBoardStore(gw, randomUUID)];
       const sessionId = IDS.agentA2;
-      await scheduler.waitFor(clients[0]!.upsertSubscription({ ...board, sessionId, delivery: 'wake' }));
+      await scheduler.waitFor(clients[0]!.upsertSubscription({ ...board, sessionId }, { delivery: 'wake' }));
       const sent = await scheduler.waitFor(Promise.all(
         clients.map((client, i) => client.appendMessage(post(IDS.wsA, String(i))))
       ));

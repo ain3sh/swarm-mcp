@@ -22,7 +22,7 @@ describe('ContextSpaceBoardStore', () => {
     expect(reply.localSeq).toBe(1);
     await expect(store.appendMessage({ ...message, threadId: reply.id })).rejects.toThrow(/Cannot nest/);
     const thread = { ...reader, threadId: root.id };
-    await store.upsertSubscription({ ...thread, delivery: 'passive' });
+    await store.upsertSubscription(thread, { delivery: 'passive' });
     const first = await store.readMessages({ ...thread, limit: 1 });
     expect(first.messages).toEqual([root]);
     expect((await store.readMessages({ ...thread, cursor: first.cursor })).messages).toEqual([reply]);
@@ -55,7 +55,7 @@ describe('ContextSpaceBoardStore', () => {
     for (let i = 0; i < 100; i++) await store.appendMessage({ ...message, senderId: randomUUID() });
     for (const root of roots) {
       const thread = { ...reader, threadId: root.id };
-      await store.upsertSubscription({ ...thread, delivery: 'passive' });
+      await store.upsertSubscription(thread, { delivery: 'passive' });
       const page = await store.readMessages(thread);
       expect(page.messages).toEqual([root]);
       expect(page.cursor).toEqual({ [IDS.wsA]: root.localSeq });
@@ -89,13 +89,13 @@ describe('ContextSpaceBoardStore', () => {
     const gw = new FakeFactoryGateway();
     gw.addSession(makeOrchestrator(IDS.wsA, 'Lead', { spaceId: board.spaceId }));
     const store = new ContextSpaceBoardStore(gw, randomUUID);
-    await store.upsertSubscription({ ...reader, delivery: 'passive' });
+    await store.upsertSubscription(reader, { delivery: 'passive' });
     await store.appendMessage({ ...message, topic: 'Build' });
-    const update = { ...reader, delivery: 'wake' as const, topic: 'Deploy' };
-    await store.upsertSubscription(update);
+    const renamed = { ...reader, topic: 'Deploy' };
+    await store.upsertSubscription(renamed, { delivery: 'wake' });
     expect(await store.list([IDS.wsA])).toMatchObject([{ topic: 'Build' }]);
     await store.removeSubscription(reader);
-    await store.upsertSubscription(update);
+    await store.upsertSubscription(renamed, { delivery: 'wake' });
     expect(await store.inspect({ channel: board.channelId })).toMatchObject({ channel: { topic: 'Build' } });
   });
 
@@ -106,7 +106,7 @@ describe('ContextSpaceBoardStore', () => {
     try {
       await store.appendMessage({ ...message, topic: 'Kickoff' });
       clock.mockReturnValue(10);
-      await store.upsertSubscription({ ...reader, delivery: 'passive', topic: 'Later' });
+      await store.upsertSubscription({ ...reader, topic: 'Later' }, { delivery: 'passive' });
       const list = gw.listContextDocuments.bind(gw);
       gw.listContextDocuments = async (...args) => (await list(...args)).reverse();
       gw.addSession(makeOrchestrator(IDS.wsA, 'Lead', { spaceId: board.spaceId }));
@@ -121,11 +121,11 @@ describe('ContextSpaceBoardStore', () => {
     const store = new ContextSpaceBoardStore(gw, randomUUID);
     gw.spaces.set('org', { id: 'org', name: 'swarm-boards', accessScope: 'organization' });
     const topic = { ...reader, spaceId: 'org', channelId: topicChannelId('releases.') };
-    await store.upsertSubscription({ ...topic, delivery: 'passive', topic: 'Release coordination' });
-    await store.upsertSubscription({ ...reader, delivery: 'passive' });
+    await store.upsertSubscription({ ...topic, topic: 'Release coordination' }, { delivery: 'passive' });
+    await store.upsertSubscription(reader, { delivery: 'passive' });
     await store.appendMessage(message);
     const { cursor } = await store.readMessages(reader);
-    const updated = await store.upsertSubscription({ ...reader, delivery: 'wake' });
+    const updated = await store.upsertSubscription(reader, { delivery: 'wake' });
     expect(updated.cursors.all).toEqual(cursor);
     gw.addSession(makeOrchestrator(IDS.wsA, 'Lead', { spaceId: board.spaceId }));
     const channels = await store.list([IDS.wsA]);
@@ -143,31 +143,34 @@ describe('ContextSpaceBoardStore', () => {
   it('stores the kinds a wake follow names in one form and clears them without losing its place', async () => {
     const gw = new FakeFactoryGateway();
     const store = new ContextSpaceBoardStore(gw, randomUUID);
-    await store.upsertSubscription({ ...reader, delivery: 'passive' });
+    await store.upsertSubscription(reader, { delivery: 'passive' });
     await store.appendMessage(message);
     const { cursor } = await store.readMessages(reader);
     const saved = () => [...gw.docs.values()].find(doc => doc.path.includes('/subs/'))!.version;
 
-    const filtered = await store.upsertSubscription({ ...reader, delivery: 'wake', kinds: ['question', 'handoff', 'question'] });
+    const filtered = await store.upsertSubscription(reader, { delivery: 'wake', kinds: ['question', 'handoff', 'question'] });
     expect(filtered).toMatchObject({ delivery: 'wake', kinds: ['handoff', 'question'], cursors: { all: cursor } });
     const version = saved();
-    await store.upsertSubscription({ ...reader, delivery: 'wake', kinds: ['question', 'handoff'] });
+    await store.upsertSubscription(reader, { delivery: 'wake', kinds: ['question', 'handoff'] });
     expect(saved()).toBe(version);
     expect(await store.listSubscribers(board)).toEqual([filtered]);
 
-    const every = await store.upsertSubscription({ ...reader, delivery: 'wake', kinds: [...POST_KINDS] });
+    const every = await store.upsertSubscription(reader, { delivery: 'wake', kinds: [...POST_KINDS] });
     expect(every).not.toHaveProperty('kinds');
     expect(every.cursors.all).toEqual(cursor);
-    const none = await store.upsertSubscription({ ...reader, delivery: 'wake', kinds: [] });
+    const none = await store.upsertSubscription(reader, { delivery: 'wake', kinds: [] });
     expect(none).toMatchObject({ delivery: 'passive', cursors: { all: cursor } });
     expect(none).not.toHaveProperty('kinds');
+    const kept = saved();
+    await expect(store.upsertSubscription(reader, { delivery: 'loud' } as never)).rejects.toThrow(/delivery must be/);
+    expect(saved()).toBe(kept);
   });
 
   it('reads a hand-edited follow in its one form, and one that names no post kind as passive', async () => {
     const gw = new FakeFactoryGateway();
     const store = new ContextSpaceBoardStore(gw, randomUUID);
-    await store.upsertSubscription({ ...reader, delivery: 'wake' });
-    await store.upsertSubscription({ ...board, sessionId: IDS.agentA2, delivery: 'wake' });
+    await store.upsertSubscription(reader, { delivery: 'wake' });
+    await store.upsertSubscription({ ...board, sessionId: IDS.agentA2 }, { delivery: 'wake' });
     const doc = () => [...gw.docs.values()].find(d => d.path.endsWith(`${reader.sessionId}.json`))!;
     const edit = (kinds: unknown) => gw.updateContextDocument(
       board.spaceId, doc().id, doc().version,
@@ -177,7 +180,7 @@ describe('ContextSpaceBoardStore', () => {
 
     await edit(['question', 'handoff', 'question']);
     const { version } = doc();
-    expect(await store.upsertSubscription({ ...reader, delivery: 'wake', kinds: ['handoff', 'question'] }))
+    expect(await store.upsertSubscription(reader, { delivery: 'wake', kinds: ['handoff', 'question'] }))
       .toMatchObject({ kinds: ['handoff', 'question'] });
     expect(doc().version).toBe(version);
 
@@ -189,7 +192,7 @@ describe('ContextSpaceBoardStore', () => {
       });
       expect(wakeFollowers(subs, question)).toEqual([IDS.agentA2]);
     }
-    await store.upsertSubscription({ ...reader, delivery: 'wake' });
+    await store.upsertSubscription(reader, { delivery: 'wake' });
     expect(wakeFollowers(await store.listSubscribers(board), question)).toHaveLength(2);
   });
 
@@ -223,7 +226,7 @@ describe('ContextSpaceBoardStore', () => {
     const store = new ContextSpaceBoardStore(gw, randomUUID);
     await store.appendMessage({ ...message, topic: 'Kickoff' });
     await store.appendMessage({ ...message, senderId: IDS.agentA1 });
-    await store.upsertSubscription({ ...reader, delivery: 'wake' });
+    await store.upsertSubscription(reader, { delivery: 'wake' });
     const lists = vi.spyOn(gw, 'listContextDocuments');
     const reads = vi.spyOn(gw, 'getContextDocumentByPath');
     const view = await store.inspect({ channel: board.channelId });
@@ -279,6 +282,7 @@ describe('wakeFollowers', () => {
       sub(IDS.agentA1, '', { delivery: 'passive' }),
       sub(IDS.agentA1, 'root-1', { delivery: 'wake' }),
       sub(IDS.agentA2, '', { delivery: 'wake', kinds: ['handoff', 'question'] }),
+      sub(IDS.agentA2, 'root-1', { delivery: 'passive' }),
       sub(IDS.agentB1, '', { delivery: 'wake' }),
       sub(IDS.agentB1, 'root-1', { delivery: 'wake' }),
       sub(IDS.wsA, 'root-1', { delivery: 'wake' }),

@@ -81,7 +81,10 @@ interface HumanPost {
   topic?: string;
 }
 
-/** The sessions whose `wake` follows match a post: its channel or thread and its kind, never its sender. */
+/**
+ * The sessions whose `wake` follows match a post: its channel or thread and its kind, never its sender.
+ * Takes one channel's subscriptions.
+ */
 export function wakeFollowers(
   subscriptions: readonly Subscription[],
   post: Pick<BoardRecord, 'senderId' | 'threadId'> & { kind: PostKind }
@@ -174,20 +177,21 @@ function parseRow(line: string): BoardRecord {
 function parseState(body: string): SubscriberState {
   const state: SubscriberState = JSON.parse(body);
   const { current } = state;
-  if (current !== null && (!['passive', 'wake'].includes(current.delivery) ||
-      !Number.isFinite(current.updatedAt) || !current.cursors)) {
-    throw new Error('Invalid board subscription.');
-  }
-  if (current) state.current = { ...canonicalFollow(current), cursors: current.cursors, updatedAt: current.updatedAt };
+  if (current === null) return state;
+  if (!Number.isFinite(current.updatedAt) || !current.cursors) throw new Error('Invalid board subscription.');
+  state.current = { ...canonicalFollow(current), cursors: current.cursors, updatedAt: current.updatedAt };
   return state;
 }
 
 /**
- * The one form of a follow: kinds in `POST_KINDS` order, no list when it names every kind, `passive` when
- * it names none. Space members can edit the stored document, so `kinds` may hold anything.
+ * The one form of a follow, checked where it is written and where it is read: kinds in `POST_KINDS` order,
+ * no list when it names every kind, `passive` when it names none. Space members can edit the stored
+ * document, so `kinds` may hold anything.
  */
 function canonicalFollow(follow: Follow): Follow {
-  if (follow.delivery !== 'wake' || follow.kinds === undefined) return { delivery: follow.delivery };
+  if (follow.delivery === 'passive') return { delivery: 'passive' };
+  if (follow.delivery !== 'wake') throw new Error('Invalid follow: delivery must be passive or wake.');
+  if (follow.kinds === undefined) return { delivery: 'wake' };
   const named: unknown = follow.kinds;
   const kinds = Array.isArray(named) ? POST_KINDS.filter(kind => named.includes(kind)) : [];
   if (!kinds.length) return { delivery: 'passive' };
@@ -494,12 +498,12 @@ export class ContextSpaceBoardStore {
     });
   }
 
-  upsertSubscription(input: Reader & Follow & { topic?: string }): Promise<Subscription> {
-    const follow = canonicalFollow(input);
-    return this.subscriber(input, state => {
-      const write = !state.current || JSON.stringify(canonicalFollow(state.current)) !== JSON.stringify(follow);
-      if (write) state.current = { ...follow, cursors: state.current?.cursors ?? {}, updatedAt: Date.now() };
-      const { sessionId, channelId, threadId = '' } = input;
+  async upsertSubscription(reader: Reader & { topic?: string }, follow: Follow): Promise<Subscription> {
+    const next = canonicalFollow(follow);
+    return this.subscriber(reader, state => {
+      const write = !state.current || JSON.stringify(canonicalFollow(state.current)) !== JSON.stringify(next);
+      if (write) state.current = { ...next, cursors: state.current?.cursors ?? {}, updatedAt: Date.now() };
+      const { sessionId, channelId, threadId = '' } = reader;
       return { value: { ...state.current!, sessionId, channelId, threadId }, write };
     });
   }

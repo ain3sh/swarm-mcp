@@ -188,9 +188,9 @@ export class SwarmMessagingService {
     const reader = { ...board, sessionId: callerId, ...(threadId && { threadId }) };
     if (follow.delivery === 'off') {
       await this.boardStore.removeSubscription(reader);
-      return follow;
+      return { delivery: 'off' as const };
     }
-    const saved = await this.boardStore.upsertSubscription({ ...reader, ...follow });
+    const saved = await this.boardStore.upsertSubscription(reader, follow);
     return { delivery: saved.delivery, ...(saved.delivery === 'wake' && saved.kinds && { kinds: saved.kinds }) };
   }
 

@@ -308,7 +308,7 @@ describe('SwarmMessagingService', () => {
       await svc.follow(callerId, channel, { delivery: 'wake' });
     }
     const board = { channelId: channel, spaceId: 'space_ws_a' };
-    await boardStore.upsertSubscription({ ...board, sessionId: IDS.agentB1, delivery: 'wake' });
+    await boardStore.upsertSubscription({ ...board, sessionId: IDS.agentB1 }, { delivery: 'wake' });
     const post = (wake: boolean) => boardStore.postHuman({ channel, threadId: root.messageId, body: 'Reply', wake });
     const quiet = await post(false);
     const writerId = `human:${Buffer.from(IDS.wsA).toString('base64url')}`;
@@ -417,5 +417,33 @@ describe('SwarmMessagingService', () => {
 
     expect(await svc.follow(IDS.wsA, channel, { delivery: 'wake' })).toEqual({ delivery: 'wake' });
     expect(await woken(post('finding'))).toEqual([IDS.wsA]);
+  });
+
+  it('takes only the delivery settings from a follow, so one copied from another session lands on the caller', async () => {
+    const { svc, boardStore } = setup();
+    const channel = workstreamChannelId(IDS.wsA);
+    const board = { channelId: channel, spaceId: 'space_ws_a' };
+    const root = await svc.post({ callerId: IDS.wsA, channel, body: 'Root' });
+    await svc.follow(IDS.agentA1, channel, { delivery: 'wake', kinds: ['question'] }, root.messageId);
+    const [saved] = await boardStore.listSubscribers(board, root.messageId);
+    const follows = async () => (await boardStore.listSubscribers(board, root.messageId))
+      .map(sub => `${sub.sessionId} ${sub.threadId}`).sort();
+
+    expect(await svc.follow(IDS.agentA2, channel, saved!)).toEqual({ delivery: 'wake', kinds: ['question'] });
+    expect(await follows()).toEqual([`${IDS.agentA1} ${root.messageId}`, `${IDS.agentA2} `].sort());
+    expect(await svc.follow(IDS.agentA2, channel, { ...saved!, delivery: 'off' })).toEqual({ delivery: 'off' });
+    expect(await follows()).toEqual([`${IDS.agentA1} ${root.messageId}`]);
+  });
+
+  it('refuses a follow without a delivery it knows before saving anything', async () => {
+    const { gw, svc } = setup();
+    const channel = workstreamChannelId(IDS.wsA);
+    await svc.follow(IDS.wsA, channel, { delivery: 'wake' });
+    for (const follow of ['wake', {}, { delivery: 'loud' }]) {
+      await expect(svc.follow(IDS.agentA2, channel, follow as never)).rejects.toThrow(/delivery must be/);
+    }
+    expect([...gw.docs.values()].filter(doc => doc.path.includes('/subs/'))).toHaveLength(1);
+    const post = await svc.post({ callerId: IDS.agentA1, channel, body: 'Still heard' });
+    expect(post.deliveries.map(delivery => delivery.recipientId)).toEqual([IDS.wsA]);
   });
 });
