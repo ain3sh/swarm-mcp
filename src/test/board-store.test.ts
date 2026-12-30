@@ -164,7 +164,49 @@ describe('ContextSpaceBoardStore', () => {
     expect((await store.readMessages({ ...reader, cursor })).messages).toEqual([third]);
     expect(reads).toHaveBeenCalledTimes(1);
   });
-});
+  it('reads each listing and document once per inspection', async () => {
+    const gw = new FakeFactoryGateway();
+    gw.addSession(makeOrchestrator(IDS.wsA, 'Lead', { spaceId: board.spaceId }));
+    const store = new ContextSpaceBoardStore(gw, randomUUID);
+    await store.appendMessage({ ...message, topic: 'Kickoff' });
+    await store.appendMessage({ ...message, senderId: IDS.agentA1 });
+    await store.upsertSubscription({ ...reader, delivery: 'wake' });
+    const lists = vi.spyOn(gw, 'listContextDocuments');
+    const reads = vi.spyOn(gw, 'getContextDocumentByPath');
+    const view = await store.inspect({ channel: board.channelId });
+    expect(view).toMatchObject({
+      channel: { topic: 'Kickoff', createdBy: IDS.wsA },
+      subscribers: [{ sessionId: IDS.agentA1, delivery: 'wake' }],
+    });
+    expect(view.messages).toHaveLength(2);
+    const root = `swarm/channels/ws__${IDS.wsA}/`;
+    expect(lists.mock.calls.map(([, prefix, include]) => `${prefix} ${include ?? 'paths'}`).sort()).toEqual([
+      `${root} paths`, `${root}subs/ body`, `${root}writers/ paths`,
+    ]);
+    expect(reads.mock.calls.map(([, path]) => path).sort()).toEqual(
+      [IDS.wsA, IDS.agentA1].map(writer => `${root}writers/${writer}/1.jsonl`).sort()
+    );
+  });
+
+  it('looks up the organization space while workstream boards are still loading, in the same list order', async () => {
+    const gw = new FakeFactoryGateway();
+    gw.spaces.set('org', { id: 'org', name: 'swarm-boards', accessScope: 'organization' });
+    gw.addSession(makeOrchestrator(IDS.wsA, 'Lead', { spaceId: board.spaceId }));
+    const store = new ContextSpaceBoardStore(gw, randomUUID);
+    const topic = topicChannelId('releases');
+    await store.appendMessage(message);
+    await store.appendMessage({ ...message, spaceId: 'org', channelId: topic });
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const session = gw.getSession.bind(gw);
+    gw.getSession = async id => { await held; return session(id); };
+    const spaces = vi.spyOn(gw, 'listContextSpaces');
+    const listing = store.list([IDS.wsA]);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(spaces).toHaveBeenCalledTimes(1);
+    release();
+    expect((await listing).map(channel => channel.id)).toEqual([topic, board.channelId]);
+  });});
 
 describe('resolveEffectiveSubscribers', () => {
   it('applies wake > passive precedence across channel + thread subs and excludes sender', () => {
