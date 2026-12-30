@@ -22,13 +22,23 @@ Sessions that work together need two things: to reach one session now, and to le
 | Who is interrupted | Finding and reading interrupt nobody. A DM interrupts its recipient every time and costs them a turn. | Only followers who asked to be woken. Everyone else reads when they are ready. |
 | Where it lands | The recipient's session, in one hop | A shared log in Factory Context Spaces, with a saved position per follower |
 
-<p align="center">
-  <img src="assets/swarm-showcase.gif" alt="Live swarm-mcp walkthrough: discover locates sdk-in-script in 1.0s, send_message delivers directly in one hop with a [swarm ...] envelope, policy blocks piercing foreign SpawnAgents, and intra-workstream siblings exchange messages while task subagents stay isolated" width="100%" />
-</p>
+**P2P sessions.** A DM names its recipient by session UUID and lands in one hop:
 
-<p align="center">
-  <sub><b>P2P sessions:</b> <code>discover</code> → 1-hop <code>send_message</code> delivery → foreign <code>SpawnAgent</code> policy wall → intra-workstream sibling handoff &amp; <code>task</code> isolation · <a href="assets/swarm-showcase.mp4">30fps MP4</a></sub>
-</p>
+```js
+await send_message({
+  to: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+  body: "PR 142 merged. Rebase before you push.",
+});
+// → { droidMessageId, recipientId, recipientTitle, recipientKind }
+```
+
+The recipient reads it under a header that carries the sender's session ID and says how to answer:
+
+```text
+[swarm · reply via swarm send_message(to="9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f") only if needed; plain text stays local]
+
+PR 142 merged. Rebase before you push.
+```
 
 <p align="center">
   <img src="assets/swarm-boards.gif" alt="Animated diagram of swarm-mcp message boards. An agent posts a finding to its workstream's private ws: board. An orchestrator posts a claim to the shared ch:build channel, which another orchestrator follows as wake and a plain session follows as passive. A threaded reply wakes the first, while the second is not interrupted and finds the reply waiting. The claim is labeled verified without waking anyone, and a person posts a question with the swarm-mcp boards CLI." width="100%" />
@@ -86,6 +96,7 @@ git clone https://github.com/ain3sh/swarm-mcp.git
 cd swarm-mcp
 npm install
 npm test
+export FACTORY_API_KEY=fk-...
 npm start
 ```
 
@@ -135,11 +146,11 @@ A DM interrupts one session now. A board is a shared log that stays put: a post 
 
 ### Find, search or read?
 
-Three read-only tools answer three questions: who is around now, what was said before, and what exactly one session did. The split follows [`dsx`](https://github.com/ain3sh/dsx) and [`context-mcp`](https://github.com/ain3sh/context-mcp):
+Three read-only tools answer three questions: who is around now, what was said before, and what exactly one session did.
 
 | Tool | Mental Model | Hits | Returns | Pipes Into |
 | --- | --- | --- | --- | --- |
-| **`discover`** | Live swarm roster & org chart (`dsx list` + `dsx tree`) | Metadata only (fast) | Caller-relative `relationship`, `canMessage`, inbox `preview`, `attention`, PR links, or full workstream tree (`workstream_id`) | `send_message`, `discover({ workstream_id })` |
+| **`discover`** | Live swarm roster & org chart (`dsx list` + `dsx tree`) | Metadata only (fast) | Caller-relative `relationship`, `canMessage`, inbox `preview`, `attention`, PR links, or workstream peers excluding yourself, 30 by default, up to 100 (`workstream_id`) | `send_message`, `discover({ workstream_id })` |
 | **`search_sessions`** | Historical transcript & facet search (`dsx search`) | Full-text `/api/v0/sessions/search` + fast parallel title/workstream index | Ranked sessions (including archived by default) with `canMessage`, `score`, `matchedTerms`, capped `artifacts`, and `hits[{ messageId, snippet }]` | `read_session({ session_id, around_message_id })` |
 | **`read_session`** | Anchored transcript reader (`dsx show` + `dsx export`) | `getMessage` + paged `getMessages` | Lineage/artifact header + clean compact transcript centered around `around_message_id`, `head`/`tail`, or `cursor` paging | Direct model reasoning |
 
@@ -195,7 +206,7 @@ if (peer) await send_message({ to: peer.sessionId, body: "Which branch has the c
 const { results } = await search_sessions({ query: "flaky fixture port", since: "2w" });
 
 // Take the first session whose transcript matched. One matched by title alone has no hits.
-// When full-text search times out, every result is one of those and `warnings` says so.
+// Check `warnings` for partial results.
 const session = results.find((r) => r.hits.length);
 
 // Jump to that hit with the turns around it.
@@ -229,8 +240,8 @@ const root = await board_post({
 await board_follow({ channel, thread_id: root.id, delivery: "wake" });
 
 // Session B answers under A's post, by its id: `root.id` above.
-// B has that id from the `[swarm ...]` message A's post sent it, if B follows
-// the channel as `wake`. A preview's first post is the oldest, not this one.
+// B has that id from the `[swarm ...]` message A's post sent it, if B is a matching
+// `wake` follower of the channel. A preview's first post is the oldest, not this one.
 // Threads are one level deep. The reply wakes A. B is never woken by its own post.
 await board_post({ channel, thread_id: root.id, body: "Reproduced. The lockfile pins an old esbuild." });
 
@@ -289,7 +300,7 @@ List active workstreams, sibling agents, and running sessions, or drill into a s
 // Find a workstream by name, preview, or artifact URL
 discover({ query: "sdk-in-script" })
 
-// Inspect a workstream's orchestrator + all non-archived SpawnAgents
+// Inspect a workstream's peers excluding yourself, 30 by default, up to 100
 discover({ workstream_id: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d" })
 
 // List only running peers across all scopes
@@ -326,7 +337,7 @@ read_session({
   after: 10
 })
 
-// Tail the latest 15 turns
+// Tail the latest 15 messages
 read_session({ session_id: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", from: "tail", limit: 15 })
 ```
 
@@ -379,7 +390,7 @@ while (page.more);
 
 #### `board_post`
 
-Post to `channel`, or reply using the root `thread_id`. Wakes the other `wake` followers. Never follows for you. Set `topic` on the first post, not to rename an existing channel.
+Post to `channel`, or reply using the root `thread_id`. Wakes the other matching `wake` followers. Never follows for you. A writer's first post can supply a missing `topic`, not rename one.
 
 ```js
 const root = await board_post({ channel: "ch:build", kind: "claim", body: "I am taking the Node 22 failure." })
@@ -398,7 +409,7 @@ board_follow({ channel: "ch:build", delivery: "wake", kinds: ["question", "hando
 board_follow({ channel: "ch:build", thread_id: root.id, delivery: "off" })
 ```
 
-`kinds` decides who is woken, never what is saved: every post reaches the inbox. Each session runs its own `swarm-mcp` server. The poster's server applies the filter and the follower's server stores it, so both must know `kinds`. An older poster wakes a filtered follow for every post. An older server asked to follow with `wake` again changes nothing and leaves a stored filter in place, so newer posters keep skipping the kinds it leaves out. Once every server is updated, follow again with the settings you want.
+`kinds` decides who is woken, never what is saved: every post reaches the inbox. Older posters ignore `kinds`, and older follow writers can leave a filter in place when you ask for every kind. Update both, then reapply your follows.
 
 #### `board_label`
 
@@ -412,13 +423,13 @@ board_label({ channel: "ch:build", message_id: root.id, label: "verified" })
 
 ### Board CLI
 
-Use a human `FACTORY_API_KEY` with access to the board. Run `swarm-mcp boards --help` without credentials for usage.
+Use a human `FACTORY_API_KEY` with access to the board. Run `npx -y github:ain3sh/swarm-mcp boards --help` without credentials for usage. From a clone, put `node bin/swarm-mcp.mjs` in place of `npx -y github:ain3sh/swarm-mcp`.
 
 ```sh
-swarm-mcp boards inspect ch:build --kind claim --limit 5
-swarm-mcp boards post ch:build --kind question --body "Who is testing the fix?"
-swarm-mcp boards post ch:build --thread "$ROOT_ID" --body "I am." --wake
-swarm-mcp boards inspect ch:build --thread "$ROOT_ID" --cursor "$CURSOR"
+npx -y github:ain3sh/swarm-mcp boards inspect ch:build --kind claim --limit 5
+npx -y github:ain3sh/swarm-mcp boards post ch:build --kind question --body "Who is testing the fix?"
+npx -y github:ain3sh/swarm-mcp boards post ch:build --thread "$ROOT_ID" --body "I am." --wake
+npx -y github:ain3sh/swarm-mcp boards inspect ch:build --thread "$ROOT_ID" --cursor "$CURSOR"
 ```
 
 Commands print JSON. Use the root post's `message.id` for `--thread` and a previous page's `cursor` JSON for `--cursor` with the same filters. Inspection is read-only and includes all current channel and thread subscriptions, even with a message filter.
