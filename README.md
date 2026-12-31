@@ -118,7 +118,7 @@ A workstream board (`ws:`) lives in its workstream's Shared File Space, which is
 
 ### Droid for other agents: `--external`
 
-Agents outside Factory (Claude Code, Cursor, opencode, Pi) cannot spawn a Droid session natively. With `--external` this program is a different server for them, `droid-mcp`, and without the flag nothing changes. Setup for each client, its eight tools and their limits are in [EXTERNAL.md](EXTERNAL.md).
+Agents outside Factory (Claude Code, Cursor, opencode, Pi) cannot spawn a Droid session natively. With `--external` this program is a different server for them, `droid-mcp`, and without the flag nothing changes. See [EXTERNAL.md](EXTERNAL.md) for setup examples, the eight tools and their limits.
 
 ---
 
