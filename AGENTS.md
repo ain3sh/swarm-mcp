@@ -22,7 +22,7 @@ Keep the strict one-way dependency DAG across `src/` (`core/` ← `sessions/`, `
 - `src/mcp/`: MCP protocol surface (`server.ts` for the swarm tools, `external.ts` for `--external`, `schemas.ts`, and one file per tool group in `tools/`). The two servers register separate tools, even where a name repeats (`read_session`); a change to one must leave the other's `tools/list` as it was. Keep each tool's registration, Zod schema, annotations, and agent-facing description together in `src/mcp/tools/`.
 - `src/index.ts`: runs the swarm server over stdio by default, and the external server with `--external`. `src/boards.ts` handles the `boards` command using the same schemas and store.
 - `src/test/`: shared `FakeFactoryGateway` fixture and per-layer Vitest suites (excluded from `dist/` via `tsconfig.json`).
-- `assets/source/`: what the README's diagrams (`diagrams/`) and boards walkthrough (`boards/`) are rendered from. Change a drawn fact there and render again; never edit the image.
+- `assets/source/`: what the README's diagrams (`diagrams/`) and walkthrough films (`films/`, one scene folder each: `boards/` and `p2p/`) are rendered from. Change a drawn fact there and render again; never edit the image. A film's words live in its `story.ts`, and its `story.test.ts` runs under `npm test`.
 
 Run `npm run typecheck`, `npm run build`, and `npm test` before shipping code.
 Keep `FACTORY_API_KEY`, local MCP configs, and `.agents/` ledgers out of the repository.

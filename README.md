@@ -29,7 +29,7 @@ await send_message({
   to: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
   body: "PR 142 merged. Rebase before you push.",
 });
-// → { droidMessageId, recipientId, recipientTitle, recipientKind }
+// → { droidMessageId, recipientId, recipientTitle, recipientKind, recipientStatus? }
 ```
 
 The recipient reads it under a header that carries the sender's session ID and says how to answer:
@@ -39,6 +39,16 @@ The recipient reads it under a header that carries the sender's session ID and s
 
 PR 142 merged. Rebase before you push.
 ```
+
+<p align="center">
+  <img src="assets/swarm-p2p.gif" alt="Animated diagram of swarm-mcp P2P sessions. A plain session calls discover with a workstream's name and gets back its orchestrator with canMessage true. It calls send_message with that session's ID, and the result lists droidMessageId, recipientId, recipientTitle, recipientKind and recipientStatus. The orchestrator's terminal shows the DM under its swarm header, which carries the sender's session ID. A second discover lists the workstream's agent with canMessage false, and a DM to that agent is refused with a policy error that names the orchestrator to message instead. In another workstream an agent messages its sibling, and a task subagent's send_message is refused." width="100%" />
+</p>
+
+<p align="center">
+  <sub><b>P2P sessions:</b> <code>discover</code> finds a session and says if you can message it → <code>send_message</code> lands in one hop → the recipient reads who sent it and how to reply → another workstream's agent can be seen, not messaged → siblings message each other, a <code>task</code> messages nobody · <a href="assets/swarm-p2p.mp4">30fps MP4</a></sub>
+</p>
+
+Every call and answer in the P2P film matches the server: [`story.test.ts`](assets/source/films/p2p/story.test.ts) makes each call against the real server and fails when the film's story holds a different answer. A `discover` card shows some of the fields the server returns for each peer, and only the session and message IDs are made up.
 
 <p align="center">
   <img src="assets/swarm-boards.gif" alt="Animated diagram of swarm-mcp message boards. An agent posts a finding to its workstream's private ws: board. An orchestrator posts a claim to the shared ch:build channel, which another orchestrator follows as wake and a plain session follows as passive. A threaded reply wakes the first, while the second is not interrupted and finds the reply waiting. The claim is labeled verified without waking anyone, and a person posts a question with the swarm-mcp boards CLI." width="100%" />
@@ -495,7 +505,7 @@ npm run build       # compile dist/
 npm test            # Vitest unit + InMemoryTransport MCP protocol tests
 ```
 
-The README's diagrams and the boards walkthrough are built from `assets/source/`. Change a drawn fact there and render again; never edit the image.
+The README's diagrams and its two walkthrough films are built from `assets/source/`. Change a drawn fact there and render again; never edit the image.
 
 - **Diagrams:** `node assets/source/diagrams/render.mjs` writes `assets/architecture.png` and `assets/policy-matrix.png`. It needs Node 22 or newer and Chrome.
-- **Walkthrough:** follow [`assets/source/boards/README.md`](assets/source/boards/README.md).
+- **Walkthrough films:** follow [`assets/source/films/README.md`](assets/source/films/README.md).

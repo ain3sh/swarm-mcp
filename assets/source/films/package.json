@@ -1,17 +1,17 @@
 {
-  "name": "swarm-boards-film",
+  "name": "swarm-films",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "The swarm-mcp boards walkthrough: one Stageshow scene and the scripts that film it.",
+  "description": "The swarm-mcp walkthrough films: one Stageshow scene each, and the scripts that film them.",
   "engines": {
     "node": ">=20.19"
   },
   "scripts": {
     "kit": "git clone --quiet https://github.com/benjitaylor/skills skills && git -C skills checkout --quiet 802057409787133703c56001080169e347305572",
     "dev": "vite",
-    "film": "node scripts/render.mjs",
-    "gate": "node scripts/render.mjs --gate",
+    "film": "tsc --noEmit && node scripts/render.mjs",
+    "gate": "tsc --noEmit && node scripts/render.mjs --gate",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

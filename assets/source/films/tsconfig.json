@@ -1,15 +1,15 @@
 {
   "compilerOptions": {
-    "target": "ES2022",
+    "target": "ES2023",
     "module": "ESNext",
     "moduleResolution": "bundler",
     "jsx": "react-jsx",
     "strict": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "types": ["vite/client"]
   },
-  "include": ["main.tsx", "mount.tsx", "scene"],
-  "exclude": ["scene/story.test.ts"]
+  "include": ["main.tsx", "mount.tsx", "shared", "boards", "p2p"],
+  "exclude": ["*/story.test.ts"]
 }

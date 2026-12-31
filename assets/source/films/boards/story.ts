@@ -1,4 +1,5 @@
-// Every word the film shows, in one place. Change a word here and film again
+// Every word the film shows, in one place, but for the header chips, which
+// both films share (../shared/facts.ts). Change a word here and film again
 // (see ../README.md). Kinds, labels, delivery modes and tool names are
 // swarm-mcp's own: story.test.ts, which the repository's `npm test` runs,
 // fails when one drawn here is not the server's. It does not cover the CLI
@@ -65,9 +66,6 @@ export const CLI = {
   inspect: 'swarm-mcp boards inspect ch:build --kind claim --limit 5',
   post: ['swarm-mcp boards post ch:build --kind question \\', '  --body "Who is testing the fix?"'],
 } as const
-
-/** Header chips. */
-export const FACTS = ['stdio', '9 tools', '0 hosted servers'] as const
 
 /** One line per beat. A string in backticks is set in the code face. */
 export const CAPTIONS = [

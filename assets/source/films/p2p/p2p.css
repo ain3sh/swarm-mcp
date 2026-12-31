@@ -1,0 +1,266 @@
+/* swarm-mcp P2P: what only this film draws. The frame, the pane and the
+   map's furniture are in ../shared/film.css. Every rule is scoped to the
+   scene's root class. */
+
+.pp {
+  /* ---- The map ---- */
+
+  .pp-tree,
+  .pp-sight,
+  .pp-wire {
+    fill: none;
+  }
+
+  .pp-tree {
+    stroke: var(--fm-wire);
+  }
+
+  /* What a session's calls leave behind: a dashed line where it looked, a
+     solid one where a DM landed */
+  .pp-sight,
+  .pp-wire {
+    opacity: 0;
+    transition: opacity 0.3s ease;
+  }
+
+  .pp-sight {
+    stroke: #7d7570;
+    stroke-dasharray: 2 3;
+  }
+
+  .pp-wire {
+    stroke: var(--fm-mid);
+  }
+
+  .pp-sight[data-on],
+  .pp-wire[data-on] {
+    opacity: 1;
+  }
+
+  /* The wall answers when a DM is stopped at it */
+  .fm-walls .pp-walls__hit {
+    stroke: #c9534d;
+    opacity: 0;
+    animation: fm-hit 0.9s ease-out both;
+  }
+
+  .fm-spark[data-tone='look'] {
+    background: #f4f1ed;
+    box-shadow: 0 0 0 2px rgb(236 232 227 / 0.22), 0 0 10px 3px rgb(236 232 227 / 0.28);
+  }
+
+  /* A task subagent: a ring, not a dot */
+  .fm-node[data-role='task'] {
+    background: var(--fm-map);
+    box-shadow: inset 0 0 0 2px #8b847f, 0 0 0 3px var(--fm-map), 0 0 0 4px transparent;
+  }
+
+  .fm-node[data-role='task'][data-lit] {
+    box-shadow: inset 0 0 0 2px #8b847f, 0 0 0 3px var(--fm-map), 0 0 0 4px var(--fm-orange);
+  }
+
+  .pp-can {
+    position: absolute;
+    margin: 0;
+  }
+
+  .pp-stop {
+    position: absolute;
+    display: grid;
+    place-items: center;
+    width: 15px;
+    height: 15px;
+    border: 1px solid #8a3f3b;
+    border-radius: 50%;
+    background: #231314;
+    color: var(--fm-red-text);
+    opacity: 0;
+    transform: scale(0.5);
+    transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+
+  .pp-stop[data-on] {
+    opacity: 1;
+    transform: none;
+    transition: opacity 0.2s ease, transform 0.45s var(--fm-arrive);
+  }
+
+  /* ---- The call ---- */
+
+  .pp-call__head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 16px;
+    font: 500 11px/16px var(--ss-mono);
+  }
+
+  /* Orange while the call is out, then the answer's color */
+  .pp-call__dot {
+    flex: none;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--fm-orange);
+    transition: background-color 0.2s ease;
+  }
+
+  .pp-call[data-answer='ok'] .pp-call__dot { background: var(--fm-green-text); }
+  .pp-call[data-answer='no'] .pp-call__dot { background: var(--fm-red-text); }
+
+  .pp-fields {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    column-gap: 10px;
+    margin-top: 4px;
+    font: 10px/16px var(--ss-mono);
+  }
+
+  /* Each word is as wide as itself, so its placeholder line is too */
+  .pp-fields span {
+    justify-self: start;
+  }
+
+  .pp-key {
+    color: var(--fm-dim);
+  }
+
+  .pp-answer {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--fm-line-soft);
+  }
+
+  .pp-answer .pp-fields {
+    margin-top: 0;
+  }
+
+  .pp-peer + .pp-peer {
+    margin-top: 9px;
+  }
+
+  .pp-peer__line {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 16px;
+  }
+
+  .pp-peer__line + .pp-peer__line {
+    margin-top: 2px;
+  }
+
+  .pp-peer__title {
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 16px;
+  }
+
+  .pp-peer__status,
+  .pp-peer__rel {
+    color: var(--fm-dim);
+  }
+
+  .pp-peer__status {
+    font-size: 10.5px;
+    line-height: 16px;
+  }
+
+  .pp-peer__id {
+    color: var(--fm-mid);
+    font: 10px/16px var(--ss-mono);
+  }
+
+  .pp-peer__rel {
+    margin-left: auto;
+    font: 9.5px/16px var(--ss-mono);
+  }
+
+  .pp-refused {
+    color: var(--fm-red-text);
+    font: 10px/15px var(--ss-mono);
+  }
+
+  .pp-refused span {
+    display: block;
+    width: max-content;
+  }
+
+  /* Until the server answers, each word of the answer is a placeholder line
+     of its own width, so the card keeps its size and nothing moves when the
+     words come in */
+  .pp-answer span {
+    position: relative;
+    transition: color 0.25s ease, border-color 0.25s ease, background-color 0.25s ease;
+  }
+
+  .pp-answer span::after {
+    content: '';
+    position: absolute;
+    top: calc(50% - 2.5px);
+    right: 0;
+    left: 0;
+    height: 5px;
+    border-radius: 2px;
+    background: var(--ss-ink-3);
+    opacity: 0;
+    transition: opacity 0.25s ease;
+  }
+
+  .pp-call:not([data-answer]) .pp-answer span {
+    border-color: transparent;
+    background-color: transparent;
+    color: transparent;
+  }
+
+  .pp-call:not([data-answer]) .pp-answer span::after {
+    opacity: 1;
+  }
+
+  /* ---- The terminal: the recipient's screen ---- */
+
+  .pp-term {
+    top: 296px;
+  }
+
+  /* Six lines tall and pinned to its foot: what arrives pushes the rest up */
+  .pp-term .ss-term {
+    box-sizing: border-box;
+    flex: none;
+    justify-content: flex-end;
+    gap: 0;
+    height: 113px;
+    line-height: 17px;
+    /* Older lines leave under a soft edge */
+    mask-image: linear-gradient(to bottom, transparent, #000 14px);
+  }
+
+  .pp-term .ss-term > * {
+    flex: none;
+  }
+
+  .pp-term .fm-term__out {
+    height: 17px;
+  }
+
+  .pp-dm {
+    color: #f1f1f3;
+    white-space: pre-wrap;
+  }
+
+  .pp-dm__header {
+    color: var(--fm-mid);
+  }
+
+  /* The sender's session ID: one word, never broken at a hyphen */
+  .pp-dm__sender {
+    color: var(--fm-text);
+    white-space: nowrap;
+    transition: color 0.3s ease;
+  }
+
+  /* While its screen is forward, the sender's ID is lit like the sender */
+  .pp-term[data-fwd] .pp-dm__sender {
+    color: var(--fm-orange-text);
+  }
+}

@@ -1,0 +1,499 @@
+/* The look both films share: the frame, the map's furniture, the pane and
+   the terminal. Every rule is scoped to the films' root class. */
+
+@font-face {
+  font-family: 'Geist';
+  src: url('../../fonts/Geist.ttf') format('truetype');
+  font-weight: 100 900;
+  font-display: block;
+}
+
+@font-face {
+  font-family: 'Geist Mono';
+  src: url('../../fonts/GeistMono.ttf') format('truetype');
+  font-weight: 100 900;
+  font-display: block;
+}
+
+.fm {
+  & .ss-stage {
+    /* Warm near-blacks, one orange, green and red for a verdict. Orange is
+       spent only on what is happening now */
+    --fm-ground: #060504;
+    --fm-map: #110f0c;
+    --fm-pane: #141210;
+    --fm-card: #1c1916;
+    --fm-line: #2a2523;
+    --fm-line-soft: #211d1b;
+    --fm-wire: #3a3431;
+    --fm-text: #ece8e3;
+    --fm-mid: #a8a19b;
+    --fm-dim: #7a7572;
+    --fm-faint: #58514d;
+    --fm-orange: #ff5900;
+    --fm-orange-text: #ff9a5c;
+    --fm-green-text: #8fc97f;
+    --fm-red-text: #e5837f;
+    --fm-arrive: cubic-bezier(0.25, 0.8, 0.25, 1);
+    --fm-travel: cubic-bezier(0.45, 0, 0.1, 1);
+    --ss-font: 'Geist', system-ui, sans-serif;
+    --ss-mono: 'Geist Mono', ui-monospace, monospace;
+    --ss-accent: var(--fm-orange);
+    --ss-text-strong: var(--fm-text);
+    --ss-text: var(--fm-dim);
+    --ss-line: var(--fm-line);
+    overflow: hidden;
+    background: var(--fm-ground);
+    color: var(--fm-text);
+    font: 12px/1.4 var(--ss-font);
+  }
+
+  /* ---- The panel: a hairline box on black ---- */
+
+  .fm-panel {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    width: 876px;
+    height: 482px;
+    overflow: hidden;
+    border: 1px solid var(--fm-line);
+    border-radius: 14px;
+    background: var(--fm-map);
+  }
+
+  /* Everything inside is placed in stage pixels */
+  .fm-geo {
+    position: absolute;
+    top: -13px;
+    left: -13px;
+    width: 900px;
+    height: 506px;
+  }
+
+  .fm-mapbg {
+    position: absolute;
+    top: 51px;
+    left: 13px;
+    width: 463px;
+    height: 409px;
+    background-image: radial-gradient(circle at 1px 1px, rgb(255 255 255 / 0.06) 0.9px, transparent 1.3px);
+    background-position: 2px 4px;
+    background-size: 16px 16px;
+  }
+
+  .fm-head,
+  .fm-foot {
+    position: absolute;
+    left: 13px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 874px;
+    background: var(--fm-pane);
+  }
+
+  .fm-head {
+    top: 13px;
+    height: 38px;
+    padding: 0 14px 0 16px;
+    border-bottom: 1px solid var(--fm-line);
+  }
+
+  .fm-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+
+  .fm-brand__dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--fm-orange);
+    box-shadow: 0 0 0 3px #3a1a08;
+  }
+
+  .fm-brand__sub {
+    padding-left: 10px;
+    border-left: 1px solid var(--fm-wire);
+    color: var(--fm-dim);
+    font-weight: 400;
+    line-height: 14px;
+  }
+
+  .fm-facts {
+    display: flex;
+    gap: 6px;
+  }
+
+  .fm-fact {
+    padding: 0 8px;
+    border: 1px solid var(--fm-line);
+    border-radius: 6px;
+    color: var(--fm-mid);
+    font: 10.5px/18px var(--ss-mono);
+  }
+
+  .fm-foot {
+    top: 460px;
+    height: 33px;
+    padding: 0 16px;
+    border-top: 1px solid var(--fm-line);
+  }
+
+  .fm-caption {
+    color: var(--fm-mid);
+    font-size: 12.5px;
+    line-height: 17px;
+    white-space: nowrap;
+  }
+
+  .fm-caption code {
+    color: var(--fm-orange-text);
+    font: 11.5px/17px var(--ss-mono);
+  }
+
+  /* The loop meter: a segment per beat, filling for as long as its beat
+     lasts. Full, it drains from the right, and the loop begins again */
+  .fm-meter {
+    display: flex;
+    gap: 4px;
+  }
+
+  .fm-seg {
+    width: 20px;
+    height: 3px;
+    overflow: hidden;
+    border-radius: 2px;
+    background: var(--fm-line);
+  }
+
+  .fm-seg i {
+    display: block;
+    height: 100%;
+    background: var(--fm-mid);
+    transform: scaleX(0);
+    transform-origin: 0 50%;
+    transition: transform 0.26s var(--fm-travel) calc((var(--n) - 1 - var(--i)) * 35ms), background-color 0.3s ease;
+  }
+
+  .fm-seg[data-on] i {
+    transform: none;
+    transition: transform var(--d) linear, background-color 0.3s ease;
+  }
+
+  /* The beat on screen fills in orange and cools once the next begins */
+  .fm-seg[data-now] i {
+    background: var(--fm-orange);
+  }
+
+  /* ---- The map ---- */
+
+  .fm-map {
+    position: absolute;
+    inset: 0;
+  }
+
+  /* A workstream: dashed walls, its name set into the top edge */
+  .fm-walls {
+    position: absolute;
+    top: 51px;
+    left: 13px;
+  }
+
+  .fm-walls rect {
+    fill: none;
+    stroke: var(--fm-wire);
+    stroke-dasharray: 5 4;
+  }
+
+  .fm-wsname {
+    position: absolute;
+    padding: 0 6px;
+    background: var(--fm-map);
+    color: var(--fm-dim);
+    font: 10.5px/14px var(--ss-mono);
+  }
+
+  /* Where an orchestrator's line passes through its workstream's wall */
+  .fm-port {
+    position: absolute;
+    width: 7px;
+    height: 7px;
+    border: 1px solid var(--fm-faint);
+    border-radius: 50%;
+    background: var(--fm-map);
+  }
+
+  /* A soft ring where something arrives */
+  .fm-ping {
+    position: absolute;
+    width: 23px;
+    height: 23px;
+    margin: -11.5px 0 0 -11.5px;
+    border: 1px solid var(--fm-orange);
+    border-radius: 50%;
+    opacity: 0;
+    animation: fm-ping 0.75s ease-out both;
+  }
+
+  /* What travels: a hot dot with a glow */
+  .fm-spark {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #ffc59e;
+    box-shadow: 0 0 0 2px rgb(255 89 0 / 0.45), 0 0 12px 4px rgb(255 89 0 / 0.5);
+    offset-anchor: 50% 50%;
+    offset-rotate: 0deg;
+    animation: fm-travel var(--fm-travel) both;
+  }
+
+  .fm-node {
+    position: absolute;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: #8b847f;
+    box-shadow: 0 0 0 3px var(--fm-map), 0 0 0 4px transparent;
+    transition: box-shadow 0.25s ease;
+  }
+
+  .fm-node[data-role='orchestrator'] { background: #ece7e1; }
+  .fm-node[data-role='session'] { background: #c2bbb4; }
+
+  /* Whoever is making the call */
+  .fm-node[data-lit] {
+    box-shadow: 0 0 0 3px var(--fm-map), 0 0 0 4px var(--fm-orange);
+  }
+
+  .fm-who {
+    position: absolute;
+    display: grid;
+    gap: 1px;
+    white-space: nowrap;
+  }
+
+  .fm-who[data-side='below'] {
+    width: 101px;
+    margin-left: -50.5px;
+    justify-items: center;
+  }
+
+  .fm-who[data-side='left'] {
+    justify-items: end;
+  }
+
+  .fm-who__name {
+    font: 500 11px/14px var(--ss-mono);
+  }
+
+  .fm-who__role {
+    color: var(--fm-dim);
+    font-size: 10px;
+    line-height: 13px;
+  }
+
+  /* ---- The pane ---- */
+
+  .fm-pane {
+    position: absolute;
+    top: 51px;
+    left: 476px;
+    width: 411px;
+    height: 409px;
+    border-left: 1px solid var(--fm-line);
+    background: var(--fm-pane);
+  }
+
+  .fm-pane__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    height: 37px;
+    padding: 0 14px;
+    border-bottom: 1px solid var(--fm-line-soft);
+  }
+
+  .fm-tabs {
+    align-self: stretch;
+    align-items: center;
+    gap: 18px;
+    border-bottom: 0;
+  }
+
+  .fm-tabs .ss-tabs__tab {
+    padding: 0;
+    font: 500 11px/16px var(--ss-mono);
+  }
+
+  .fm-tabs .ss-tabs__bar {
+    bottom: 0;
+    background: var(--fm-text);
+  }
+
+  .fm-tab {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .fm-scope {
+    flex: none;
+    color: var(--fm-dim);
+    font-size: 10.5px;
+    line-height: 16px;
+    white-space: nowrap;
+  }
+
+  /* The caption and the scope sit in fixed boxes, so nothing passes a
+     moving edge and the kit's soft edge has nothing to soften */
+  .fm-caption.ss-swap[data-swapping],
+  .fm-scope.ss-swap[data-swapping] {
+    mask-image: none;
+  }
+
+  /* Its words against the right edge: they change in place */
+  .fm-scope .ss-swap__in {
+    margin-left: auto;
+  }
+
+  .fm-scope .ss-swap__out {
+    right: 0;
+    left: auto;
+  }
+
+  .fm-feeds {
+    display: grid;
+    align-items: start;
+    padding: 4px 14px 0;
+  }
+
+  /* Changing what the pane shows keeps the pane and crossfades its body */
+  .fm-feed {
+    display: flex;
+    flex-direction: column;
+    grid-area: 1 / 1;
+    min-width: 0;
+    opacity: 0;
+    transform: translateY(8px);
+    will-change: transform;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+  }
+
+  .fm-feed[data-on] {
+    opacity: 1;
+    transform: none;
+    transition: opacity 0.22s ease 0.1s, transform 0.35s var(--fm-arrive) 0.1s;
+  }
+
+  .fm-card {
+    margin-top: 8px;
+    padding: 8px 11px 9px;
+    border: 1px solid var(--fm-line);
+    border-radius: 9px;
+    background: var(--fm-card);
+  }
+
+  .fm-kind {
+    flex: none;
+    padding: 0 5px;
+    border: 1px solid #37312e;
+    border-radius: 4px;
+    background: #231f1c;
+    color: #c9c2bb;
+    font: 9.5px/14px var(--ss-mono);
+  }
+
+  /* A verdict on a line, at the end of it */
+  .fm-label {
+    flex: none;
+    margin-left: auto;
+    padding: 0 6px;
+    border: 1px solid #332e2b;
+    border-radius: 4px;
+    background: #1f1b19;
+    color: var(--fm-dim);
+    font: 9.5px/14px var(--ss-mono);
+    opacity: 0;
+    transform: scale(0.9);
+    will-change: transform;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+  }
+
+  .fm-label[data-show] {
+    opacity: 1;
+    transform: none;
+    transition: opacity 0.2s ease, transform 0.4s var(--fm-arrive);
+  }
+
+  .fm-label[data-tone='ok'] {
+    border-color: #2f4a28;
+    background: #172012;
+    color: var(--fm-green-text);
+  }
+
+  .fm-label[data-tone='no'] {
+    border-color: #55282a;
+    background: #231314;
+    color: var(--fm-red-text);
+  }
+
+  /* ---- The terminal: one session's screen, in front of the swarm ---- */
+
+  .fm-term {
+    --ss-term-bg: #181512;
+    --ss-term-path: var(--fm-faint);
+    --ss-term-sigil: var(--fm-dim);
+    position: absolute;
+    left: 428px;
+    width: 446px;
+    box-shadow: 0 0 0 1px #2e2926, 0 16px 36px -14px rgb(0 0 0 / 0.8);
+    transition: background-color 0.3s ease, box-shadow 0.3s ease;
+  }
+
+  .fm-term[data-fwd] {
+    box-shadow: 0 0 0 1px #453d38, 0 22px 44px -14px rgb(0 0 0 / 0.9);
+  }
+
+  .fm-term .ss-term {
+    gap: 2px;
+    padding: 0 14px 11px;
+    font-size: 10.5px;
+    line-height: 1.6;
+  }
+
+  /* A line of output, as placeholder bars */
+  .fm-term__out {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 1.6em;
+  }
+}
+
+@keyframes fm-travel {
+  0% { offset-distance: 0%; opacity: 0; }
+  10%, 86% { opacity: 1; }
+  100% { offset-distance: 100%; opacity: 0; }
+}
+
+@keyframes fm-hit {
+  0% { opacity: 0; }
+  12% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@keyframes fm-ping {
+  0% { opacity: 0; transform: scale(0.4); }
+  22% { opacity: 0.9; }
+  100% { opacity: 0; transform: scale(1); }
+}

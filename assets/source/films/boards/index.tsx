@@ -1,7 +1,9 @@
-import { Stage, Swap, type Act } from '../skills/stageshow/kit'
+import type { Act } from '../skills/stageshow/kit'
+import { FACTS } from '../shared/facts'
+import { Film } from '../shared/Film'
 import { Board } from './Board'
 import { SwarmMap } from './Map'
-import { CAPTIONS, CLI, FACTS } from './story'
+import { CAPTIONS, CLI } from './story'
 import './boards.css'
 
 // swarm-mcp's message boards in one loop, as a sibling of the DM showcase:
@@ -67,9 +69,8 @@ const POSTER: S = {
   term: true, ran: true, cmd2: CLI.post[0], cmd3: CLI.post[1],
 }
 
-/** How long each meter segment takes to fill, in ms: the waits between its
- * beat's mark and the next. The last fills early, so the meter is full for
- * the whole of the poster's hold. */
+/** The waits between each beat's mark and the next, in ms. The last is short,
+ * so the meter is full for the whole of the poster's hold. */
 const BEAT_MS = [2060, 1880, 1460, 1400, 1930, 1960, 2400]
 
 const TYPE = { interval: 12 }
@@ -167,59 +168,15 @@ async function script(a: Act<S>) {
   await a.wait(100)
 }
 
-/** A caption line: backticked words are set as code. */
-function Caption({ text }: { text: string }) {
-  return (
-    <>
-      {text.split('`').map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part))}
-    </>
-  )
-}
-
 export default function SwarmBoards() {
   return (
-    <Stage<S>
-      width={900}
-      height={506}
-      theme="dark"
-      initial={START}
-      poster={POSTER}
-      script={script}
-      className="bd"
-    >
+    <Film<S> name="boards" className="bd" facts={FACTS} captions={CAPTIONS} beats={BEAT_MS} initial={START} poster={POSTER} script={script}>
       {(s) => (
-        <div className="bd-panel">
-          <div className="bd-geo">
-            <div className="bd-mapbg" />
-            <header className="bd-head">
-              <span className="bd-brand">
-                <i className="bd-brand__dot" />
-                swarm-mcp
-                <span className="bd-brand__sub">boards</span>
-              </span>
-              <span className="bd-facts">
-                {FACTS.map((f) => (
-                  <span key={f} className="bd-fact">{f}</span>
-                ))}
-              </span>
-            </header>
-            <SwarmMap s={s} />
-            <Board s={s} />
-            <footer className="bd-foot">
-              <Swap id={s.caption} className="bd-caption" duration={380} style={{ width: 440 }}>
-                <Caption text={CAPTIONS[s.caption]} />
-              </Swap>
-              <span className="bd-meter" aria-hidden>
-                {BEAT_MS.map((ms, i) => (
-                  <span key={i} className="bd-seg" data-on={i < s.caption || undefined} data-now={i === s.caption - 1 || undefined} style={{ ['--d' as string]: `${ms}ms`, ['--i' as string]: i, ['--n' as string]: BEAT_MS.length }}>
-                    <i />
-                  </span>
-                ))}
-              </span>
-            </footer>
-          </div>
-        </div>
+        <>
+          <SwarmMap s={s} />
+          <Board s={s} />
+        </>
       )}
-    </Stage>
+    </Film>
   )
 }
