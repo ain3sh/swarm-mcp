@@ -1,0 +1,478 @@
+/* swarm-mcp boards: what only this film draws. The frame, the pane and the
+   map's furniture are in ../shared/film.css. Every rule is scoped to the
+   scene's root class. */
+
+.bd {
+  /* ---- The map ---- */
+
+  /* The walls answer when a workstream pulse reaches them */
+  .fm-walls .bd-walls__hit {
+    stroke: #c75a1c;
+    opacity: 0;
+    animation: fm-hit 0.9s ease-out 0.3s both;
+  }
+
+  .bd-stem {
+    position: absolute;
+    width: 1px;
+    background: var(--fm-wire);
+  }
+
+  .bd-rail {
+    position: absolute;
+    height: 10px;
+  }
+
+  .bd-rail__track {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    border-radius: 5px;
+    background: #27221f;
+    box-shadow: inset 0 0 0 1px #453d39;
+  }
+
+  /* The channel runs on past the map: its ends fade instead of stopping */
+  .bd-rail[data-kind='ch'] .bd-rail__track {
+    border-radius: 0;
+    mask-image: linear-gradient(to right, transparent, #000 22px, #000 calc(100% - 22px), transparent);
+  }
+
+  /* A workstream's rail is capped just inside each wall */
+  .bd-cap {
+    position: absolute;
+    top: -3px;
+    width: 2px;
+    height: 16px;
+    border-radius: 1px;
+    background: var(--fm-faint);
+  }
+
+  .bd-cap[data-end='start'] { left: -1px; }
+  .bd-cap[data-end='end'] { right: -1px; }
+
+  .bd-cap--hit {
+    background: var(--fm-orange);
+    box-shadow: 0 0 8px 1px rgb(255 89 0 / 0.7);
+    opacity: 0;
+    animation: fm-hit 0.7s ease-out both;
+  }
+
+  .bd-joint {
+    position: absolute;
+    top: 3px;
+    width: 3px;
+    height: 4px;
+    border-radius: 1px;
+    background: #6d6560;
+  }
+
+  .bd-bead {
+    position: absolute;
+    top: 2px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--fm-text);
+    opacity: 0;
+    transform: scale(0.4);
+    transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+
+  .bd-bead[data-old] {
+    background: #6f6762;
+    opacity: 1;
+    transform: none;
+  }
+
+  .bd-bead[data-on] {
+    opacity: 1;
+    transform: none;
+    transition: opacity 0.2s ease, transform 0.5s var(--fm-arrive);
+    animation: bd-bead 1.4s ease-out both;
+  }
+
+  .bd-bead[data-quiet][data-on] {
+    animation: none;
+  }
+
+  /* A reply: a smaller bead on a short hook under its root */
+  .bd-hang {
+    position: absolute;
+    top: 10px;
+    width: 6px;
+    height: 8px;
+    opacity: 0;
+    transform: translateY(-4px);
+    transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+
+  .bd-hang::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 2px;
+    width: 2px;
+    height: 4px;
+    background: var(--fm-faint);
+  }
+
+  .bd-hang::after {
+    content: '';
+    position: absolute;
+    top: 4px;
+    left: 1px;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--fm-text);
+  }
+
+  .bd-hang[data-on] {
+    opacity: 1;
+    transform: none;
+    transition: opacity 0.2s ease, transform 0.45s var(--fm-arrive);
+  }
+
+  /* A label: a small green tag clipped to the rail beside its post */
+  .bd-tag {
+    position: absolute;
+    top: -4px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--fm-green-text);
+    box-shadow: 0 0 0 2px var(--fm-map);
+    opacity: 0;
+    transform: scale(0.4);
+    transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+
+  .bd-tag[data-on] {
+    opacity: 1;
+    transform: none;
+    transition: opacity 0.2s ease, transform 0.45s var(--fm-arrive);
+  }
+
+  .bd-pulse {
+    position: absolute;
+    top: 0;
+    width: 56px;
+    height: 100%;
+    margin-left: -28px;
+    background: radial-gradient(closest-side, rgb(255 110 30), rgb(255 89 0 / 0));
+    animation: bd-run linear both;
+  }
+
+  .bd-pulse[data-tone='quiet'] {
+    background: radial-gradient(closest-side, rgb(236 232 227 / 0.55), rgb(236 232 227 / 0));
+  }
+
+  .fm-spark[data-tone='label'] {
+    background: #d6f2cc;
+    box-shadow: 0 0 0 2px rgb(110 180 90 / 0.45), 0 0 12px 4px rgb(110 180 90 / 0.45);
+  }
+
+  /* Interrupted: the ring stays, with a glow */
+  .bd-woken {
+    position: absolute;
+    width: 19px;
+    height: 19px;
+    border: 1px solid var(--fm-orange);
+    border-radius: 50%;
+    box-shadow: 0 0 10px 1px rgb(255 89 0 / 0.55);
+    opacity: 0;
+    transform: scale(1.5);
+    transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+
+  .bd-woken[data-on] {
+    opacity: 1;
+    transform: none;
+    transition: opacity 0.2s ease, transform 0.5s var(--fm-arrive);
+  }
+
+  .bd-chname {
+    position: absolute;
+    padding: 0 7px;
+    border: 1px solid var(--fm-wire);
+    border-radius: 6px;
+    background: var(--fm-pane);
+    font: 500 10.5px/16px var(--ss-mono);
+  }
+
+  .bd-private {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    width: 70px;
+    margin-left: -35px;
+    color: #6d6662;
+    font-size: 10px;
+    line-height: 14px;
+  }
+
+  /* A follow sits where its stem leaves the channel. It arrives spelled out
+     as the call that made it, then keeps only its delivery mode */
+  .bd-follow {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 16px;
+    padding: 0 6px 0 5px;
+    border: 1px solid #332e2b;
+    border-radius: 5px;
+    background: #1d1a17;
+    color: var(--fm-mid);
+    font: 10px/14px var(--ss-mono);
+    white-space: nowrap;
+    opacity: 0;
+    transform: translateY(-3px);
+    will-change: transform;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+
+  .bd-follow[data-on] {
+    opacity: 1;
+    transform: none;
+    transition: opacity 0.25s ease, transform 0.45s var(--fm-arrive);
+  }
+
+  .bd-follow[data-mode='wake'] {
+    border-color: #5c2a0f;
+    background: #26150b;
+    color: var(--fm-orange-text);
+  }
+
+  .bd-follow svg {
+    flex: none;
+  }
+
+  /* "board_follow · " is fifteen characters of a fixed-width face, so the
+     prefix can close to nothing without being measured */
+  .bd-follow__call {
+    display: inline-block;
+    width: 0;
+    overflow: hidden;
+    color: var(--fm-dim);
+    vertical-align: top;
+    white-space: pre;
+    opacity: 0;
+    transition: opacity 0.14s ease, width 0.42s var(--fm-travel) 0.06s;
+  }
+
+  .bd-follow[data-spelled] .bd-follow__call {
+    width: 15ch;
+    opacity: 1;
+  }
+
+  .bd-follow[data-mode='wake'] .bd-follow__call {
+    color: #b0683e;
+  }
+
+  /* The slot opens with its chip; closed, it takes back the badge's gap */
+  .bd-unread {
+    display: flex;
+    justify-content: flex-end;
+    width: 0;
+    margin-left: -4px;
+    overflow: hidden;
+    opacity: 0;
+    transition: width 0.3s var(--fm-travel), margin-left 0.3s var(--fm-travel), opacity 0.2s ease;
+  }
+
+  .bd-unread[data-on] {
+    width: 20px;
+    margin-left: 0;
+    opacity: 1;
+    transition: width 0.3s var(--fm-travel), margin-left 0.3s var(--fm-travel), opacity 0.25s ease 0.1s;
+  }
+
+  .bd-unread__chip {
+    flex: none;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: #2e2926;
+    color: var(--fm-text);
+    font: 500 9.5px/12px var(--ss-mono);
+  }
+
+  .bd-envelope {
+    position: absolute;
+    padding: 0 7px;
+    border: 1px solid #5c2a0f;
+    border-radius: 6px;
+    background: #26150b;
+    color: var(--fm-orange-text);
+    font: 10px/16px var(--ss-mono);
+    white-space: nowrap;
+    opacity: 0;
+    transform: translateY(-4px);
+    will-change: transform;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+
+  .bd-envelope[data-on] {
+    opacity: 1;
+    transform: none;
+    transition: opacity 0.25s ease 0.08s, transform 0.5s var(--fm-arrive) 0.08s;
+  }
+
+  .bd-call {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    height: 18px;
+    padding: 0 9px 0 7px;
+    border: 1px solid var(--fm-wire);
+    border-radius: 9px;
+    background: #1a1714;
+    font: 10px/16px var(--ss-mono);
+    white-space: nowrap;
+    opacity: 0;
+    transform: translateY(3px);
+    will-change: transform;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+  }
+
+  .bd-call[data-show] {
+    opacity: 1;
+    transform: none;
+    transition: opacity 0.22s ease, transform 0.4s var(--fm-arrive);
+  }
+
+  .bd-call__dot {
+    flex: none;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--fm-orange);
+  }
+
+  .bd-call__arg {
+    color: var(--fm-dim);
+  }
+
+  .bd-call__silent {
+    flex: none;
+    margin-left: 2px;
+    color: var(--fm-dim);
+  }
+
+  /* ---- The board ---- */
+
+  /* Older posts: one quiet line each */
+  .bd-old {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 31px;
+    border-bottom: 1px solid var(--fm-line-soft);
+  }
+
+  .bd-old .fm-kind {
+    color: var(--fm-dim);
+  }
+
+  .bd-old__body {
+    overflow: hidden;
+    color: var(--fm-dim);
+    font-size: 12px;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bd-post {
+    min-width: 0;
+  }
+
+  .bd-post__meta {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 16px;
+  }
+
+  .bd-sender {
+    color: var(--fm-dim);
+    font: 10.5px/16px var(--ss-mono);
+  }
+
+  .bd-post__body {
+    margin-top: 3px;
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 17px;
+  }
+
+  .bd-reply {
+    display: grid;
+    grid-template-columns: 12px minmax(0, 1fr);
+    gap: 8px;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--fm-line-soft);
+  }
+
+  .bd-reply__elbow {
+    margin-top: 1px;
+    color: var(--fm-faint);
+  }
+
+  /* A post that has just landed says its kind in orange for a moment */
+  .ss-collapse[data-open] > .ss-collapse__inner > .fm-card > .bd-post .fm-kind,
+  .ss-collapse[data-open] > .ss-collapse__inner > .bd-reply .fm-kind {
+    animation: bd-fresh 1.9s ease both;
+  }
+
+  /* ---- The terminal: a person, in front of the swarm ---- */
+
+  .bd-term {
+    top: 320px;
+  }
+
+  /* Forward, its surface lifts and its prompt lights */
+  .bd-term[data-fwd] {
+    --ss-term-bg: #201c19;
+    --ss-term-sigil: var(--fm-orange);
+  }
+
+  .bd-term .ss-term > * + .ss-term__prompt {
+    margin-top: 5px;
+  }
+
+  .bd-term__more {
+    min-height: 1.6em;
+    color: #f1f1f3;
+  }
+
+  /* At the seam the typed command fades; the scrollback above it stays */
+  .bd-term__typed {
+    transition: opacity 0.2s ease;
+  }
+
+  .bd-term[data-clear] .bd-term__typed {
+    opacity: 0;
+  }
+}
+
+@keyframes bd-run {
+  0% { transform: translateX(0); opacity: 0; }
+  12%, 82% { opacity: 1; }
+  100% { transform: translateX(var(--to)); opacity: 0; }
+}
+
+@keyframes bd-bead {
+  0%, 20% { background: #ffb07a; box-shadow: 0 0 10px 3px rgb(255 89 0 / 0.65); }
+  100% { background: #ece8e3; box-shadow: 0 0 10px 3px rgb(255 89 0 / 0); }
+}
+
+@keyframes bd-fresh {
+  0%, 45% { border-color: #7a3410; background: #2a160a; color: #ffb07a; }
+  100% { border-color: #37312e; background: #231f1c; color: #c9c2bb; }
+}

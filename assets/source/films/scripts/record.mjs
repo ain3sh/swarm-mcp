@@ -7,8 +7,8 @@
 //   node scripts/record.mjs <url> --out <dir> [--fps 30] [--scale 2]
 //        [--width 900] [--height 506] [--start open] [--poster poster]
 //
-// <url> must mount the scene with the virtual clock installed (main.tsx
-// does on ?record=1&fps=<fps>). --start names the act.mark() that opens a
+// <url> must mount one film's scene with the virtual clock installed (main.tsx
+// does on ?film=<name>&record=1&fps=<fps>). --start names the act.mark() that opens a
 // loop; the second loop is the one recorded, so first-paint work (fonts,
 // measuring) is over. --poster names the mark whose frame, taken 0.5s after
 // it is reached, loop.json names as the poster.
@@ -24,7 +24,7 @@ const { values, positionals: [url] } = parseArgs({
   options: { out: { type: 'string' }, fps: text('30'), scale: text('2'), width: text('900'), height: text('506'), start: text('open'), poster: text('poster') },
 })
 if (!url || !values.out) {
-  console.error('record: pass the scene URL and --out <new folder>, e.g. http://127.0.0.1:5173/?record=1&fps=30 --out frames')
+  console.error('record: pass the scene URL and --out <new folder>, e.g. "http://127.0.0.1:5173/?film=boards&record=1&fps=30" --out frames')
   process.exit(2)
 }
 const out = resolve(values.out)
@@ -85,8 +85,8 @@ async function record(page) {
   // The page now shows the next loop's first frame. A loop that closes shows
   // the recorded loop's first frame again, pixel for pixel
   const next = await page.screenshot({ clip })
-  const seam = next.equals(readFileSync(resolve(out, 'f-0000.png'))) ? 'the next loop opens on the same frame as this one' : 'the next loop opens on a different frame from this one'
-  return { fps, scale, width, height, frames, seconds: frames / fps, poster: posterAt, seam, marks: marks.map(([f, name]) => ({ mark: name, frame: f, at: +(f / fps).toFixed(2) })) }
+  const closes = next.equals(readFileSync(resolve(out, 'f-0000.png')))
+  return { fps, scale, width, height, frames, seconds: frames / fps, poster: posterAt, closes, marks: marks.map(([f, name]) => ({ mark: name, frame: f, at: +(f / fps).toFixed(2) })) }
 }
 
 const browser = await launch()
@@ -100,7 +100,7 @@ try {
   writeFileSync(resolve(out, 'loop.json'), JSON.stringify(info, null, 2) + '\n')
   console.log(`recorded ${info.frames} frames (${info.seconds.toFixed(2)}s at ${fps}fps, ${width * scale}x${height * scale}) -> ${out}`)
   for (const m of info.marks) console.log(`  ${String(m.at.toFixed(2)).padStart(6)}s  ${m.mark}`)
-  console.log(`seam: ${info.seam}`)
+  console.log(`seam: the next loop opens on ${info.closes ? 'the same frame as' : 'a different frame from'} this one`)
 } catch (error) {
   console.error(`record: ${error.message}`)
   process.exitCode = 2

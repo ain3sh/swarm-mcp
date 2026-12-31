@@ -2,7 +2,8 @@ import { expect, it } from 'vitest';
 
 import { LABELS, POST_KINDS } from '../../../../src/core/types.js';
 import { connectTestClient } from '../../../../src/test/fixture.js';
-import { CALLS, FACTS, FOLLOW, LABEL, POSTS } from './story.js';
+import { FACTS } from '../shared/facts.js';
+import { CALLS, FOLLOW, LABEL, POSTS } from './story.js';
 
 it('the boards walkthrough draws only tools, kinds, labels and delivery modes the server has', async ({ onTestFinished }) => {
   const { client, close } = await connectTestClient();

@@ -1,5 +1,6 @@
 import { Bell, BellOff, Bookmark, Lock } from 'lucide-react'
 import { Count } from '../skills/stageshow/kit'
+import { mid, Ping, Session, Spark, Walls, wall } from '../shared/Map'
 import type { S } from './index'
 import { CALLS, CAST, CHANNEL, FOLLOW, WAKE_ENVELOPE, WORKSTREAMS, wsBoard } from './story'
 
@@ -7,9 +8,6 @@ import { CALLS, CAST, CHANNEL, FOLLOW, WAKE_ENVELOPE, WORKSTREAMS, wsBoard } fro
 // it. A workstream's rail ends at its walls; the channel's rail runs past
 // both workstreams and off the map. Orchestrators and plain sessions have a
 // stem up to the channel; agents only reach their own workstream's rail.
-//
-// Every 1px line sits on a whole pixel and every dot is an odd size centered
-// on it, so the 900px GIF is as sharp as the 1800px video.
 
 const CH = { y: 84, x0: 13, x1: 476 }
 const BOXES = [
@@ -36,8 +34,6 @@ const BEAD = { wsOld: 108, wsNew: 128, wsOldB: 290, chOld: 292, chRoot: 330, chH
 /** Pulse speed in px per ms: slow enough to watch it reach each stem. */
 const SPEED = { ws: 0.22, ch: 0.45 }
 
-const mid = (x: number) => x + 0.5
-
 /** The routes a spark takes, through the middle of each stem and rail. */
 const ROUTES = {
   finding: { d: `M${mid(AT.backend.x)} ${AT.backend.y} V${WS[0].y} H${BEAD.wsNew}`, ms: 560, tone: 'post' },
@@ -46,11 +42,6 @@ const ROUTES = {
   dive: { d: `M${mid(AT.auth.x)} ${CH.y} V${AT.auth.y}`, ms: 360, tone: 'post' },
   label: { d: `M${mid(AT.auth.x)} ${AT.auth.y} V${CH.y} H${BEAD.chRoot + 9} V${CH.y - 6}`, ms: 680, tone: 'label' },
 } as const
-
-function Spark({ route }: { route: keyof typeof ROUTES }) {
-  const r = ROUTES[route]
-  return <i className="bd-spark" data-tone={r.tone} style={{ offsetPath: `path("${r.d}")`, animationDuration: `${r.ms}ms` }} />
-}
 
 /** Two glows leaving a bead, one each way, at the rail's speed. */
 function Pulse({ at, rail, speed, tone }: { at: number; rail: { x0: number; x1: number }; speed: number; tone?: 'quiet' }) {
@@ -63,23 +54,13 @@ function Pulse({ at, rail, speed, tone }: { at: number; rail: { x0: number; x1: 
   )
 }
 
-/** A soft ring where a pulse reaches something, timed by how far it travelled. */
-function Ping({ x, y, from, speed, tone }: { x: number; y: number; from: number; speed: number; tone?: 'quiet' }) {
-  return <i className="bd-ping" data-tone={tone} style={{ left: mid(x), top: y, animationDelay: `${Math.abs(mid(x) - from) / speed}ms` }} />
-}
+/** How long a pulse takes to get from a bead to the stem at x. */
+const reach = (x: number, from: number, speed: number) => Math.abs(mid(x) - from) / speed
 
-function Session({ id, lit, side }: { id: keyof typeof AT; lit?: boolean; side: 'right' | 'below' }) {
+/** One of the cast, where the map puts it. */
+function Member({ id, ...rest }: { id: keyof typeof AT; lit?: boolean; side: 'right' | 'below' }) {
   const [name, role] = CAST[id]
-  const { x, y } = AT[id]
-  return (
-    <>
-      <i className="bd-node" data-role={role} data-lit={lit || undefined} style={{ left: x - 5, top: y - 5 }} />
-      <span className="bd-who" data-side={side} style={side === 'right' ? { left: x + 15, top: y - 9 } : { left: mid(x), top: y + 11 }}>
-        <span className="bd-who__name">{name}</span>
-        <span className="bd-who__role">{role}</span>
-      </span>
-    </>
-  )
+  return <Session name={name} role={role} at={AT[id]} {...rest} />
 }
 
 function Call({ call, show, silent, style }: { call: keyof typeof CALLS; show: boolean; silent?: boolean; style: React.CSSProperties }) {
@@ -100,17 +81,14 @@ const Stem = ({ x, y0, y1 }: { x: number; y0: number; y1: number }) => <i classN
 export function SwarmMap({ s }: { s: S }) {
   const m = s.map
   return (
-    <div className="bd-map">
+    <div className="fm-map">
       {/* The workstreams: dashed walls, their names set into the top edge */}
-      <svg className="bd-walls" width="463" height="409" viewBox="13 51 463 409" aria-hidden>
-        {BOXES.map((b) => (
-          <rect key={b.x} x={b.x + 0.5} y={b.y + 0.5} width={b.w - 1} height={b.h - 1} rx="12" />
-        ))}
+      <Walls boxes={BOXES}>
         {/* The walls answer when a workstream pulse reaches them */}
-        {s.pulse.ws > 0 && <rect key={s.pulse.ws} className="bd-walls__hit" x={BOXES[0].x + 0.5} y={BOXES[0].y + 0.5} width={BOXES[0].w - 1} height={BOXES[0].h - 1} rx="12" />}
-      </svg>
+        {s.pulse.ws > 0 && <rect key={s.pulse.ws} className="bd-walls__hit" {...wall(BOXES[0])} />}
+      </Walls>
       {BOXES.map((b, i) => (
-        <span key={b.x} className="bd-wsname" style={{ left: b.x + 38, top: b.y - 7 }}>
+        <span key={b.x} className="fm-wsname" style={{ left: b.x + 38, top: b.y - 7 }}>
           {wsBoard(WORKSTREAMS[i])}
         </span>
       ))}
@@ -122,8 +100,8 @@ export function SwarmMap({ s }: { s: S }) {
       <Stem x={AT.backend.x} y0={WS[0].y + R} y1={AT.backend.y} />
       <Stem x={AT.tests.x} y0={WS[0].y + R} y1={AT.tests.y} />
       <Stem x={AT.worker.x} y0={WS[1].y + R} y1={AT.worker.y} />
-      <i className="bd-port" style={{ left: AT.auth.x - 3, top: BOXES[0].y - 3 }} />
-      <i className="bd-port" style={{ left: AT.sdk.x - 3, top: BOXES[1].y - 3 }} />
+      <i className="fm-port" style={{ left: AT.auth.x - 3, top: BOXES[0].y - 3 }} />
+      <i className="fm-port" style={{ left: AT.sdk.x - 3, top: BOXES[1].y - 3 }} />
 
       {/* ch:build: one rail past both workstreams, fading off both ends */}
       <div className="bd-rail" data-kind="ch" style={{ left: CH.x0, top: CH.y - R, width: CH.x1 - CH.x0 }}>
@@ -177,25 +155,25 @@ export function SwarmMap({ s }: { s: S }) {
           rail, so it is timed as if the pulse slowed to half speed to get there */}
       {s.pulse.ws > 0 && (
         <span key={`w${s.pulse.ws}`}>
-          <Ping x={AT.tests.x} y={AT.tests.y} from={BEAD.wsNew} speed={SPEED.ws * 0.5} />
-          <Ping x={AT.auth.x} y={AT.auth.y} from={BEAD.wsNew} speed={SPEED.ws * 0.5} />
+          <Ping {...AT.tests} delay={reach(AT.tests.x, BEAD.wsNew, SPEED.ws * 0.5)} />
+          <Ping {...AT.auth} delay={reach(AT.auth.x, BEAD.wsNew, SPEED.ws * 0.5)} />
         </span>
       )}
       {s.pulse.ch > 0 && (
         <span key={`c${s.pulse.ch}`}>
-          <Ping x={AT.auth.x} y={CH.y} from={BEAD.chRoot} speed={SPEED.ch} />
-          <Ping x={AT.triage.x} y={CH.y} from={BEAD.chRoot} speed={SPEED.ch} />
+          <Ping x={AT.auth.x} y={CH.y} delay={reach(AT.auth.x, BEAD.chRoot, SPEED.ch)} />
+          <Ping x={AT.triage.x} y={CH.y} delay={reach(AT.triage.x, BEAD.chRoot, SPEED.ch)} />
         </span>
       )}
 
-      {s.spark && <Spark key={s.spark} route={s.spark} />}
+      {s.spark && <Spark key={s.spark} {...ROUTES[s.spark]} />}
 
-      <Session id="auth" side="right" lit={s.pill === 'label' || (s.pill === 'follow' && s.follows > 0)} />
-      <Session id="sdk" side="right" lit={s.pill === 'claim' || s.pill === 'reply'} />
-      <Session id="triage" side="below" lit={s.pill === 'follow' && s.follows > 1} />
-      <Session id="backend" side="below" lit={s.pill === 'finding'} />
-      <Session id="tests" side="below" />
-      <Session id="worker" side="below" />
+      <Member id="auth" side="right" lit={s.pill === 'label' || (s.pill === 'follow' && s.follows > 0)} />
+      <Member id="sdk" side="right" lit={s.pill === 'claim' || s.pill === 'reply'} />
+      <Member id="triage" side="below" lit={s.pill === 'follow' && s.follows > 1} />
+      <Member id="backend" side="below" lit={s.pill === 'finding'} />
+      <Member id="tests" side="below" />
+      <Member id="worker" side="below" />
       <i className="bd-woken" data-on={s.woken || undefined} style={{ left: AT.auth.x - 9, top: AT.auth.y - 9 }} />
 
       {/* Follows, at the foot of the channel where each stem leaves it */}
