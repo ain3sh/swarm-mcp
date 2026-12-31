@@ -178,7 +178,7 @@ start_run({ target: { kind: "session", sessionId: "…" }, prompt: "Cover timeou
 
 No call waits for the job. One launch per call. Do not repeat an uncertain launch: nothing is retried for you, and two calls start two runs. Until Factory accepts a run, its `runId` exists only in the process that issued it, and is lost if that process restarts while a computer is still booting; `find_sessions` with a phrase from the prompt may find the session, and can miss. From acceptance on, `get_run` returns a `runId` any client can use, and `read_session` returns the newest one as `latestRunId`.
 
-`get_run` says `complete` only when the session is idle and its newest reply to that request reads as an answer. Factory's API has no end-of-turn field, so when its data cannot settle that (a later request followed, the reply is a tool call, the session could not be read) the state is `unknown`, with the latest visible text and the session link.
+`get_run` says `complete` only when the session is idle and its newest reply to that request reads as an answer. Factory's API has no end-of-turn field, so when its data cannot settle that (a later request followed, the reply is a tool call, the session could not be read) the state is `unknown`, with the latest visible text and the session link. One case it cannot tell apart: Factory's API returns a progress note of a model without phase labels as plain text, so a turn that ends on such a note reads `complete`.
 
 ---
 

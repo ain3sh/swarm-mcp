@@ -15,7 +15,7 @@ const QUESTION: SessionRequest = {
   requestId: 'req-1',
   questions: [{ index: 0, topic: 'Currency', question: 'Which currency?', options: ['JPY', 'USD'] }],
 };
-/** A waiting `get` looks again every five seconds, and keeps the last two of its wait for a final look. */
+/** A waiting `get` looks again every five seconds, and keeps the end of its wait for a last look: two seconds, or half of a shorter wait. */
 const POLL_MS = 5_000;
 const LAST_LOOK_MS = 2_000;
 
@@ -153,7 +153,8 @@ class Get implements Step {
     const run = await desk.runs.get(durable ? `${expected.sessionId}:${expected.messageId}` : held, this.waitSeconds);
     const waited = desk.clock.now() - before;
     // With instant reads, a wait that finds nothing new ends at its last look.
-    const lastLook = Math.max(0, this.waitSeconds * 1000 - LAST_LOOK_MS);
+    const full = this.waitSeconds * 1000;
+    const lastLook = full - Math.min(LAST_LOOK_MS, full / 2);
     const neverHeld = { runId: held, state: 'unknown', check: expect.any(String) };
     // A held handle answers until an hour after Factory settled its launch; a durable one answers from Factory, always.
     const forgottenIn = durable || !expected || expected.outcome === 'starting' ? Infinity : expected.settledAt + SETTLED_LAUNCH_TTL_MS - before;
@@ -264,7 +265,8 @@ describe('RunService launches', () => {
               continue;
             }
             expect(run).toMatchObject({ runId: `${SESSION}:${gw.transcripts.get(SESSION)![2]!.id}`, sessionId: SESSION });
-            expect(['running', 'complete']).toContain(run.state);
+            // `unknown` is the honest reading of a look whose two idle reads have the turn between them.
+            expect(['running', 'complete', 'unknown']).toContain(run.state);
             if (run.state === 'complete') expect(run.answer).toBe(ANSWER);
           }
           const answeredAt = seen.findIndex((run) => run.state === 'complete');
@@ -277,7 +279,7 @@ describe('RunService launches', () => {
 });
 
 describe('RunService wait', () => {
-  it('finishes its first look, then never starts one at or past the deadline, never outlasts it, never pauses without looking again, and returns as soon as a look finds the request settled or asking', async () => {
+  it('bounds every read by a positive wait, the first included, never pauses without looking again, and returns as soon as a look finds the request settled or asking', async () => {
     await fc.assert(
       fc.asyncProperty(
         fc.integer({ min: 0, max: MAX_WAIT_SECONDS }),
@@ -289,18 +291,16 @@ describe('RunService wait', () => {
           const { sessionId, messageId } = gw.accept({ target: TARGET, prompt: 'Fix it.' });
           const start = clock.now();
           const budget = waitSeconds * 1000;
-          let paused = false;
+          const reads: number[] = [];
           let pauseEnd = 0;
-          const reads: Array<{ at: number; firstLook: boolean }> = [];
           gw.onRead = () => {
-            reads.push({ at: clock.now() - start, firstLook: !paused });
+            reads.push(clock.now() - start);
             return clock.sleep(latency);
           };
           const paced: Clock = {
             now: clock.now,
             deadline: clock.deadline,
             sleep: (ms) => {
-              paused = true;
               pauseEnd = clock.now() - start + ms;
               return clock.sleep(ms);
             },
@@ -309,17 +309,27 @@ describe('RunService wait', () => {
 
           const run = await new RunService(gw, paced).get(`${sessionId}:${messageId}`, waitSeconds);
           const waited = clock.now() - start;
-          // Every look of this session makes the same reads one after another, so each takes as long as the first.
-          const look = reads.filter((read) => read.firstLook).length * latency;
+          // A look makes four reads at most, one after another: this transcript fits one page.
+          const slowest = 4 * latency;
           // After the turn, a look that began before it ends, one pause passes, and the next look sees it.
-          const seenBy = turn && turn.at + look + POLL_MS + look;
+          const seenBy = turn && turn.at + slowest + POLL_MS + slowest;
 
-          expect(reads.filter((read) => !read.firstLook && read.at >= budget)).toEqual([]);
-          expect(waited).toBeLessThanOrEqual(Math.max(budget, look));
-          expect(reads.at(-1)!.at).toBeGreaterThanOrEqual(pauseEnd);
-          if (run.state === 'running') {
-            expect(waited).toBeGreaterThanOrEqual(Math.max(look, budget - LAST_LOOK_MS));
-            if (seenBy !== undefined) expect(seenBy).toBeGreaterThan(budget);
+          expect(reads.at(-1)).toBeGreaterThanOrEqual(pauseEnd);
+          if (budget === 0) {
+            // No wait: one look, which runs to its end.
+            expect([pauseEnd, waited]).toEqual([0, reads.length * latency]);
+            expect(run.state).not.toBe('unknown');
+          } else {
+            expect(reads.filter((at) => at >= budget)).toEqual([]);
+            expect(waited).toBeLessThanOrEqual(budget);
+          }
+          if (run.state === 'unknown') {
+            // No look finished inside the wait: the handle and the link, when the wait is up.
+            expect(run).toMatchObject({ runId: `${sessionId}:${messageId}`, sessionId, sessionUrl: expect.any(String) });
+            expect([pauseEnd, waited]).toEqual([0, budget]);
+          } else if (run.state === 'running') {
+            expect(waited).toBeGreaterThanOrEqual(budget - Math.min(LAST_LOOK_MS, budget / 2));
+            if (seenBy !== undefined && budget > 0) expect(seenBy).toBeGreaterThanOrEqual(budget);
           } else {
             expect(run).toMatchObject(turn?.kind === 'answer' ? { state: 'complete', answer: ANSWER } : { state: 'needs_input', requests: [QUESTION] });
             expect(waited).toBeGreaterThanOrEqual(turn!.at);
@@ -327,8 +337,8 @@ describe('RunService wait', () => {
           }
         }
       ),
-      // The reviewer's overrun: a one-second wait over reads slow enough that a second look cannot finish in it.
-      { examples: [[1, 200, undefined]] }
+      // One second over reads too slow for a look to finish in it; a wait too short to keep two seconds; a wait that once slept to its end.
+      { examples: [[1, 500, undefined], [2, 0, undefined], [5, 0, undefined]] }
     );
   });
 });

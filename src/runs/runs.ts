@@ -16,8 +16,8 @@ import {
   type SessionRequest,
   type SessionStatus,
 } from '../core/types.js';
-import { collectPages, sortChronological } from '../sessions/transcript.js';
-import { isFinalAnswer, isPrompt, isVisible, textOf } from './conversation.js';
+import { collectPages } from '../sessions/transcript.js';
+import { endingOf, isPrompt, isReply, isVisible, textOf, type Ending } from './conversation.js';
 
 export interface Clock {
   now(): number;
@@ -36,7 +36,7 @@ export const systemClock: Clock = {
 export const MAX_WAIT_SECONDS = 20;
 /** Factory's own polling example looks every five seconds; each look costs two to four requests. */
 const POLL_MS = 5_000;
-/** Kept at the end of a wait for its last look: a pause that leaves no time to look again only delays the answer. */
+/** Kept at the end of a wait for its last look, at most: a pause that leaves no time to look again only delays the answer. */
 const LAST_LOOK_MS = 2_000;
 /**
  * How long after acceptance "nothing yet" still means "not started": the first `idle` can be the
@@ -90,6 +90,9 @@ export type SessionView = SessionOutcome & {
   /** Why `requests` is missing when it could not be read. */
   note?: string;
 };
+
+/** Whether a session's turn is over, as two reads of it around its transcript tell. */
+type Turn = { is: 'working' } | { is: 'unclear' } | { is: 'over'; session: RunSession };
 
 /** What this process knows of a launch it sent. Only `starting` ever changes, once, when Factory answers or the request dies. */
 type Launch =
@@ -155,21 +158,21 @@ export class RunService {
 
   /**
    * The run's state now, or once it stops being `starting` or `running`, whichever comes first
-   * within `waitSeconds`. The first look always completes; no later look starts at the deadline or
-   * outlives it.
+   * within `waitSeconds`. A wait bounds every read it makes, the first included: when no look
+   * finishes inside it the answer is `unknown` with the handle, and a later look it cuts short is
+   * dropped for the last whole one. Without a wait, the one look runs to its end.
    */
   async get(runId: string, waitSeconds = 0): Promise<Run> {
-    const deadline = this.clock.now() + waitSeconds * 1000;
-    let run = await this.look(runId);
-    while (run.state === 'starting' || run.state === 'running') {
-      const pause = Math.min(POLL_MS, deadline - this.clock.now() - LAST_LOOK_MS);
+    const budget = waitSeconds * 1000;
+    const deadline = this.clock.now() + budget;
+    const expiry = budget > 0 ? this.clock.deadline(budget) : undefined;
+    let run = await this.look(runId, expiry);
+    while (expiry && (run.state === 'starting' || run.state === 'running')) {
+      // The end of the wait is kept for a last look, half of a wait too short to keep two seconds.
+      const pause = Math.min(POLL_MS, deadline - this.clock.now() - Math.min(LAST_LOOK_MS, budget / 2));
       if (pause <= 0) break;
       await this.clock.sleep(pause);
-      const remaining = deadline - this.clock.now();
-      if (remaining <= 0) break;
-      const expiry = this.clock.deadline(remaining);
       const next = await this.look(runId, expiry);
-      // A look the deadline cut short reports the cut, not the run: the last whole look stands.
       if (expiry.aborted) break;
       run = next;
     }
@@ -185,7 +188,7 @@ export class RunService {
       ...(cursor && { cursor }),
       maxPages: 1,
     });
-    const rows = sortChronological(page.messages);
+    const rows = page.messages.toReversed();
     const view: SessionView = {
       status: session.status,
       messages: rows.filter(isVisible),
@@ -206,7 +209,7 @@ export class RunService {
               done: (seen) => seen.some(isPrompt),
             })
           ).messages;
-    const prompt = sortChronological([...older, ...rows]).findLast(isPrompt);
+    const prompt = [...page.messages, ...older].find(isPrompt);
     return {
       ...view,
       ...(prompt && { latestRunId: formatRunId(sessionId, prompt.id) }),
@@ -262,6 +265,33 @@ export class RunService {
     }
   }
 
+  /**
+   * The prompts a session is blocked on, which live on its computer. A 503 says the computer is
+   * not connected: nothing there can hold a prompt for a session that reads idle, and nothing is
+   * known of one that is at work.
+   */
+  private async prompts(session: RunSession, signal?: AbortSignal): Promise<SessionRequest[]> {
+    try {
+      return await this.gateway.listSessionElicitations(session.sessionId, signal);
+    } catch (err) {
+      if (session.status === 'idle' && err instanceof FactoryApiError && err.status === 503) return [];
+      throw err;
+    }
+  }
+
+  /**
+   * Whether the session's turn is over. An `idle` read before the transcript can be the previous
+   * turn's, and a turn can start and end around the transcript read, so only a second idle read
+   * with the same `updatedAt` says it is. A second read that is missing, or idle with another
+   * `updatedAt`, contradicts the first and says nothing.
+   */
+  private async turnOf(before: RunSession, signal?: AbortSignal): Promise<Turn> {
+    if (before.status !== 'idle') return { is: 'working' };
+    const after = await this.gateway.getRunSession(before.sessionId, signal);
+    if (after?.status !== 'idle') return { is: after ? 'working' : 'unclear' };
+    return after.updatedAt === before.updatedAt ? { is: 'over', session: after } : { is: 'unclear' };
+  }
+
   /** The accepted request's state, read from Factory alone so any process reaches the same answer. */
   private async evaluate(sessionId: string, messageId: string, signal?: AbortSignal): Promise<Run> {
     const ref = { runId: formatRunId(sessionId, messageId), sessionId, sessionUrl: sessionUrl(sessionId) };
@@ -282,7 +312,8 @@ export class RunService {
         ...(signal && { signal }),
         done: (seen) => seen.some((message) => message.id === messageId),
       });
-      const rows = sortChronological(walk.messages);
+      // Factory pages newest first; its own order, reversed, is the conversation.
+      const rows = walk.messages.toReversed();
       const at = rows.findIndex((message) => message.id === messageId);
       if (at < 0) {
         if (walk.hasMore) {
@@ -299,49 +330,47 @@ export class RunService {
       const closed = next >= 0;
       const window = closed ? later.slice(0, next) : later;
       const last = window.findLast((message) => message.role === 'assistant');
-      const progress = window
-        .filter((message) => message.role === 'assistant' && isVisible(message))
-        .map(textOf)
-        .findLast(Boolean);
+      const said = window.findLast((message) => isReply(message) && textOf(message) !== '');
+      const progress = said && textOf(said);
+      const ending = last && endingOf(last);
+      const ended = (how: Ending, after: RunSession): Run => ({
+        ...ref,
+        ...outcomeOf(after),
+        ...how,
+        ...(how.state === 'stopped' && progress && { progress }),
+      });
 
-      // What the newest reply says of the turn, once the turn is known to be over.
-      const ended = !last
-        ? undefined
-        : last.isError
-          ? { state: 'failed' as const, reason: textOf(last) || 'Droid ended this reply with an error.' }
-          : last.endedEarly
-            ? {
-                state: 'stopped' as const,
-                reason: 'Droid was stopped before it finished this reply.',
-                ...(progress && { progress }),
-              }
-            : isFinalAnswer(last)
-              ? { state: 'complete' as const, answer: textOf(last) }
-              : undefined;
-
-      // An `idle` read before the transcript can be the previous turn's, and a turn can start and end
-      // around the transcript read. The turn is over only when a second read is idle too and the
-      // session did not change in between. A closed window whose reply says nothing needs no second read.
-      const after =
-        session.status === 'idle' && (ended || !closed) ? await this.gateway.getRunSession(sessionId, signal) : undefined;
-      const settled = after?.status === 'idle' && after.updatedAt === session.updatedAt;
-      if (settled && ended) return { ...ref, ...outcomeOf(after), ...ended };
       if (closed) {
+        // Only its own reply can settle a request a later one has closed, and no pending prompt is its to answer.
+        if (ending) {
+          const turn = await this.turnOf(session, signal);
+          if (turn.is === 'over') return ended(ending, turn.session);
+        }
         return unknown(
           'A later request follows this one in the session, and Factory does not say whether this one finished with a final answer.',
           progress
         );
       }
-      if (settled) {
-        if (!last && this.fresh(prompt.createdAt ?? 0)) return { ...ref, state: 'running' };
+      // The prompts are read before the session is read again, so a turn is called over only when
+      // nothing changed across the transcript and the prompts both.
+      const requests = await this.prompts(session, signal);
+      const turn = await this.turnOf(session, signal);
+      if (turn.is === 'unclear') {
         return unknown(
-          'The session is idle, and nothing Factory reports marks a final answer to this request: it may have been stopped, or may have ended without one.',
+          'The session changed, or could not be read a second time, while its state was being read, so nothing settles this request yet. Call get_run again.',
           progress
         );
       }
-      const requests = await this.gateway.listSessionElicitations(sessionId, signal);
-      if (requests.length > 0) return { ...ref, state: 'needs_input', requests };
-      return { ...ref, state: 'running', ...(progress && { progress }) };
+      // A prompt read while an idle session went to work may belong to a request that arrived in between; the next look tells.
+      const wentToWork = turn.is === 'working' && session.status === 'idle';
+      if (requests.length > 0 && !wentToWork) return { ...ref, state: 'needs_input', requests };
+      if (turn.is === 'working') return { ...ref, state: 'running', ...(progress && { progress }) };
+      if (ending) return ended(ending, turn.session);
+      if (!last && this.fresh(prompt.createdAt ?? 0)) return { ...ref, state: 'running' };
+      return unknown(
+        'The session is idle, and nothing Factory reports marks a final answer to this request: it may have been stopped, or may have ended without one.',
+        progress
+      );
     } catch (err) {
       return unknown(
         `Factory accepted this request, but its state could not be read (${reasonOf(err)}). Nothing was started again; call get_run again.`

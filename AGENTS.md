@@ -16,7 +16,7 @@ Keep the strict one-way dependency DAG across `src/` (`core/` ← `sessions/`, `
   - `board-store.ts`: per-writer Context Spaces logs, subscriber state, replay, and wake resolution.
 - `src/runs/` and `src/docs/`: what the `--external` server (`droid-mcp`) adds for agents outside Factory.
   - `runs/targets.ts`: environments and computers a run can start on.
-  - `runs/conversation.ts`: which rows a person sees, which of them start a turn, and the one test for "this reply reads as an answer".
+  - `runs/conversation.ts`: which rows a person sees, which of them start a turn, and how a turn's newest assistant row says the turn ended.
   - `runs/runs.ts`: the launch a process has sent, the `runId` grammar, one request's state and one page of a session, each computed from Factory on every call.
   - `docs/published.ts`: the only reader of Factory's published docs and pricing; nothing is bundled or cached, and it reads Factory's two hosts only.
 - `src/mcp/`: MCP protocol surface (`server.ts` for the swarm tools, `external.ts` for `--external`, `schemas.ts`, and one file per tool group in `tools/`). The two servers register separate tools, even where a name repeats (`read_session`); a change to one must leave the other's `tools/list` as it was. Keep each tool's registration, Zod schema, annotations, and agent-facing description together in `src/mcp/tools/`.

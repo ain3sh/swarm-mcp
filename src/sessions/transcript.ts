@@ -121,7 +121,7 @@ function detectPageOrder(messages: readonly RawMessage[]): 'asc' | 'desc' {
   return 'asc';
 }
 
-export function sortChronological(messages: readonly RawMessage[]): RawMessage[] {
+function sortChronological(messages: readonly RawMessage[]): RawMessage[] {
   return [...messages].sort((a, b) => {
     if (a.seq !== undefined && b.seq !== undefined && a.seq !== b.seq) return a.seq - b.seq;
     return (a.createdAt ?? 0) - (b.createdAt ?? 0);

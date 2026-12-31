@@ -454,11 +454,37 @@ describe('get_run on an accepted request', () => {
     ],
     ['unknown when the only reply is marked not visible to the user', 'idle', [user('m1'), droid('INTERNAL ANSWER', HIDDEN[2])], unknown],
     ['unknown when the session has sat idle without any reply', 'idle', [user('m1')], unknown],
+    [
+      'unknown, showing none of it, when a reply for the model alone is marked as an error',
+      'idle',
+      [user('m1'), droid('INTERNAL ERROR', { ...HIDDEN[0], isError: true })],
+      unknown,
+    ],
+    [
+      "unknown, showing none of it, when a reply hidden from Factory's own views is marked as ended early",
+      'idle',
+      [user('m1'), droid('INTERNAL ANSWER', { ...HIDDEN[1], endedEarly: true })],
+      unknown,
+    ],
+    [
+      'unknown when a notice under the assistant role follows the reply, and never shows the notice',
+      'idle',
+      [user('m1'), droid('Done.'), droid('INTERNAL NOTICE', { systemNotice: true })],
+      { ...unknown, progress: 'Done.' },
+    ],
+    [
+      'complete with its own answer, not the next one, when an image alone is the next request',
+      'idle',
+      [user('m1'), droid('Checking.'), user('m2', { content: [{ type: 'image' }] }), droid('Next answer.')],
+      { ...none, state: 'complete', answer: 'Checking.' },
+    ],
   ])('is %s', async (_rule, status, lines, expected) => {
     const { client, gw, close } = await connectExternalClient({ clock: new FakeClock() });
     seed(gw, status, lines);
     try {
-      expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({ ...ref, ...expected });
+      const run = (await call(client, 'get_run', { runId: ref.runId })).data;
+      expect(run).toEqual({ ...ref, ...expected });
+      expect(JSON.stringify(run)).not.toContain('INTERNAL');
     } finally {
       await close();
     }
@@ -472,7 +498,7 @@ describe('get_run on an accepted request', () => {
     ['a system notice', user('x', { systemNotice: true })],
     ["a row hidden from Factory's own views", user('x', { hiddenFromUserViews: true })],
     ['a row marked not visible to the user', user('x', { isUserVisible: false })],
-    ['a user row without text', user('x', { content: [{ type: 'image' }] })],
+    ['a user row with neither text nor an image', user('x', { content: [{ type: 'document' }] })],
   ])('is unknown for a handle that names %s instead of a request', async (_kind, anchor) => {
     const { client, gw, close } = await connectExternalClient();
     seed(gw, 'idle', [user('m1'), anchor, droid('Done.')]);
@@ -525,7 +551,7 @@ describe('get_run on an accepted request', () => {
       { state: 'running', progress: 'In progress.' },
     ],
     [
-      'running, never complete with a progress note, when a whole turn starts and ends around the transcript read',
+      'unknown, neither complete with a progress note nor running, when a whole turn starts and ends around the transcript read',
       () => [user('m0'), droid('Answer to the previous request.'), user('m1')],
       'during',
       (gw) => {
@@ -535,23 +561,22 @@ describe('get_run on an accepted request', () => {
         session.status = 'idle';
         session.updatedAt += 1;
       },
-      { state: 'running', progress: 'In progress.' },
+      { ...unknown, progress: 'In progress.' },
     ],
     [
-      'needs_input when the session goes back to work and asks after the transcript is read',
+      'running, not needs_input yet, when an idle session goes to work and asks as its prompts are read',
       () => [user('m1'), droid('Which database should I use?')],
       'after',
       (gw) => void gw.elicitations.set(SESSION, REQUESTS),
-      { state: 'needs_input', requests: REQUESTS },
+      { state: 'running', progress: 'Which database should I use?' },
     ],
     [
-      'needs_input when a request not yet picked up is picked up and asks after the transcript is read',
+      'running when a request not yet picked up is picked up and asks as its prompts are read',
       (now) => [user('m1', { createdAt: now })],
       'after',
       (gw) => void gw.elicitations.set(SESSION, REQUESTS),
-      { state: 'needs_input', requests: REQUESTS },
-    ],
-  ])('is %s: a session that moves during the look is not settled', async (_rule, lines, when, move, expected) => {
+      { state: 'running' },
+    ],  ])('is %s: a session that moves during the look is not settled', async (_rule, lines, when, move, expected) => {
     const clock = new FakeClock();
     const { client, gw, close } = await connectExternalClient({ clock });
     seed(gw, 'idle', lines(clock.now()));
@@ -573,8 +598,23 @@ describe('get_run on an accepted request', () => {
   });
 
   it.each<[string, RawSession['status'], Line[], RunRead[]]>([
-    ['samples an idle session again after the transcript before calling its reply an answer', 'idle', [user('m1'), droid('Done.')], ['getRunSession', 'getMessages', 'getRunSession']],
-    ['samples an idle session again before calling a reply that is no answer unknown', 'idle', [user('m1'), toolCall()], ['getRunSession', 'getMessages', 'getRunSession']],
+    [
+      'reads the pending prompts of an idle session between two samples of it, before calling its reply an answer',
+      'idle',
+      [user('m1'), droid('Done.')],
+      ['getRunSession', 'getMessages', 'listSessionElicitations', 'getRunSession'],
+    ],
+    [
+      'reads the pending prompts of an idle session between two samples of it, before calling a reply that is no answer unknown',
+      'idle',
+      [user('m1'), toolCall()],
+      ['getRunSession', 'getMessages', 'listSessionElicitations', 'getRunSession'],
+    ],    [
+      'samples an idle session again for a request a later one has closed, and reads no pending prompts for it',
+      'idle',
+      [user('m1'), droid('Answer to m1.'), user('m2'), droid('Answer to m2.')],
+      ['getRunSession', 'getMessages', 'getRunSession'],
+    ],
     ['reads pending prompts of a working session, which it samples once', 'running', [user('m1'), droid('Looking.')], ['getRunSession', 'getMessages', 'listSessionElicitations']],
     [
       'reads no pending prompts for a request a later one has closed, whose computer may be gone',
@@ -622,6 +662,103 @@ describe('get_run on an accepted request', () => {
     }
   });
 
+  it.each<[string, (gw: FakeFactoryGateway) => void, Record<string, unknown>]>([
+    [
+      'the prompt it was blocked on is answered and it resumes',
+      (gw) => void gw.elicitations.delete(SESSION),
+      { state: 'running', progress: 'Checking.' },
+    ],
+    [
+      'a later request arrives with a prompt of its own',
+      (gw) => {
+        gw.addMessage(SESSION, user('m2') as RawMessage);
+        gw.elicitations.set(SESSION, [REQUESTS[1]!]);
+      },
+      { state: 'running', progress: 'Checking.' },
+    ],
+  ])('is running, neither complete nor asking with a prompt that may not be its own, when %s just as the prompts are read', async (_what, move, expected) => {
+    const { client, gw, close } = await connectExternalClient();
+    seed(gw, 'idle', [user('m1'), droid('Checking.')]);
+    gw.elicitations.set(SESSION, [REQUESTS[0]!]);
+    gw.onRead = (read) => {
+      if (read !== 'listSessionElicitations') return;
+      move(gw);
+      const session = gw.sessions.get(SESSION)!;
+      session.status = 'running';
+      session.updatedAt += 1;
+    };
+    try {
+      expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({ ...ref, ...expected });
+    } finally {
+      await close();
+    }
+  });
+
+  it('reads rows in the order Factory pages them, whatever their timestamps: a hidden row that shares its time with the reply before it is still the newest', async () => {
+    const { client, gw, close } = await connectExternalClient();
+    seed(gw, 'idle', [
+      user('m1'),
+      droid('Checking.', { createdAt: HOUR_AGO + 1 }),
+      droid('INTERNAL ANSWER', { ...HIDDEN[0], createdAt: HOUR_AGO + 1 }),
+    ]);
+    for (const row of gw.transcripts.get(SESSION)!) delete row.seq;
+    try {
+      expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({ ...ref, ...unknown, progress: 'Checking.' });
+    } finally {
+      await close();
+    }
+  });
+
+  it('is unknown with the latest text, never running, when the session cannot be read a second time', async () => {
+    const { client, gw, close } = await connectExternalClient();
+    seed(gw, 'idle', [user('m1'), droid('Done.')]);
+    const reads: RunRead[] = [];
+    gw.onRead = (read) => {
+      // Factory answers the second session read with a 404.
+      if (read === 'getRunSession' && reads.includes(read)) gw.sessions.delete(SESSION);
+      reads.push(read);
+    };
+    try {
+      expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({ ...ref, ...unknown, progress: 'Done.' });
+      expect(reads).toEqual(['getRunSession', 'getMessages', 'listSessionElicitations', 'getRunSession']);
+    } finally {
+      await close();
+    }
+  });
+
+  it('needs input, not complete, when a prompt is pending on a session that reads idle twice with a reply that reads as an answer', async () => {
+    const { client, gw, close } = await connectExternalClient();
+    seed(gw, 'idle', [user('m1'), droid('Done.')]);
+    gw.elicitations.set(SESSION, REQUESTS);
+    try {
+      expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({ ...ref, state: 'needs_input', requests: REQUESTS });
+    } finally {
+      await close();
+    }
+  });
+
+  it("is complete when an idle session's computer is not connected and Factory answers 503 for its prompts, and unknown when that read times out or never reaches Factory", async () => {
+    const { client, gw, close } = await connectExternalClient();
+    seed(gw, 'idle', [user('m1'), droid('Done.')]);
+    let failure: Error = new FactoryApiError('listSessionElicitations', 503, { detail: 'Session computer is offline or paused' });
+    gw.onRead = (read) => {
+      if (read === 'listSessionElicitations') throw failure;
+    };
+    try {
+      expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({ ...ref, ...none, state: 'complete', answer: 'Done.' });
+      for (const [later, reason] of [
+        [new FactoryApiError('listSessionElicitations', 504, { detail: 'RPC timeout' }), 'RPC timeout'],
+        [new TypeError('fetch failed'), 'fetch failed'],
+      ] as const) {
+        failure = later;
+        const run = (await call(client, 'get_run', { runId: ref.runId })).data;
+        expect(run).toEqual({ ...ref, ...unknown });
+        expect(run.check).toContain(reason);
+      }
+    } finally {
+      await close();
+    }
+  });
   it('is unknown, naming the session, while Factory cannot read the session back with this key', async () => {
     const { client, close } = await connectExternalClient();
     try {
@@ -726,6 +863,42 @@ describe('get_run waitSeconds', () => {
       const { runId } = (await call(client, 'start_run', { target: ENVIRONMENT, prompt: 'Fix double charges.' })).data;
       expect((await call(client, 'get_run', { runId, waitSeconds: MAX_WAIT_SECONDS })).data).toMatchObject({ state: 'complete', answer: 'Fixed.' });
       expect(clock.now() - start).toBe(15_000);
+    } finally {
+      await close();
+    }
+  });
+
+  it('answers unknown with the handle and the session when no read finishes inside the wait', async () => {
+    const clock = new FakeClock();
+    const { client, gw, close } = await connectExternalClient({ clock });
+    seed(gw, 'running', [user('m1')]);
+    const runId = `${SESSION}:m1`;
+    const start = clock.now();
+    gw.onRead = () => clock.sleep(1_500);
+    try {
+      expect((await call(client, 'get_run', { runId, waitSeconds: 1 })).data).toEqual({
+        runId,
+        sessionId: SESSION,
+        sessionUrl: SESSION_URL,
+        state: 'unknown',
+        check: expect.stringContaining(SESSION_URL),
+      });
+      expect(clock.now() - start).toBe(1_000);
+    } finally {
+      await close();
+    }
+  });
+
+  it('looks a second time inside a two-second wait', async () => {
+    const clock = new FakeClock();
+    const { client, gw, close } = await connectExternalClient({ clock });
+    seed(gw, 'running', [user('m1')]);
+    const reads = readsOf(gw);
+    const start = clock.now();
+    try {
+      expect((await call(client, 'get_run', { runId: `${SESSION}:m1`, waitSeconds: 2 })).data).toMatchObject({ state: 'running' });
+      expect(reads.filter((read) => read === 'getMessages')).toHaveLength(2);
+      expect(clock.now() - start).toBe(1_000);
     } finally {
       await close();
     }
