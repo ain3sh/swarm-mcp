@@ -14,7 +14,8 @@
   "files": [
     "bin",
     "src",
-    "README.md"
+    "README.md",
+    "EXTERNAL.md"
   ],
   "scripts": {
     "start": "node bin/swarm-mcp.mjs",

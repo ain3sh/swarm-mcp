@@ -14,7 +14,7 @@ Keep the strict one-way dependency DAG across `src/` (`core/` ← `sessions/`, `
   - `envelope.ts`: self-contained `[swarm ...]` wake envelopes, sender attribution, and `DeliverySink`.
   - `service.ts`: unified DM + board messaging orchestration (failed 1:1 DMs throw loudly).
   - `board-store.ts`: per-writer Context Spaces logs, subscriber state, replay, and wake resolution.
-- `src/runs/` and `src/docs/`: what the `--external` server (`droid-mcp`) adds for agents outside Factory.
+- `src/runs/` and `src/docs/`: what the `--external` server (`droid-mcp`) adds for agents outside Factory. Its user docs are `EXTERNAL.md`; the README only points there.
   - `runs/targets.ts`: environments and computers a run can start on.
   - `runs/conversation.ts`: which rows a person sees, which of them start a turn, and how a turn's newest assistant row says the turn ended.
   - `runs/runs.ts`: the launch a process has sent, the `runId` grammar, one request's state and one page of a session, each computed from Factory on every call.
