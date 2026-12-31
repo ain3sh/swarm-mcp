@@ -2,22 +2,32 @@ import { randomUUID } from 'node:crypto';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import {
   FactoryApiError,
   type ContextDoc,
   type ContextDocMeta,
   type ContextSpaceInfo,
+  type ExecuteDroidTurnParams,
   type FactoryGateway,
   type PostMessageOutput,
   type PostMessageParams,
   type RawChildSession,
+  type RawComputer,
+  type RawEnvironment,
   type RawHomeWorkstream,
   type RawMessage,
   type RawSearchSessionResult,
   type RawSession,
+  type RunArtifact,
+  type RunGateway,
+  type RunSession,
 } from '../core/gateway.js';
+import type { RequestResponse, SessionRequest } from '../core/types.js';
+import { createExternalMcpServer } from '../mcp/external.js';
 import { createSwarmMcpServer } from '../mcp/server.js';
+import type { Clock } from '../runs/runs.js';
 
 export const IDS = {
   wsA: '11111111-1111-4111-8111-111111111111',
@@ -115,13 +125,34 @@ interface StoredDoc extends ContextDoc {
   spaceId: string;
 }
 
-export class FakeFactoryGateway implements FactoryGateway {
+/** The reads of Factory that following a session takes, as `onRead` names them. */
+export type RunRead = 'getRunSession' | 'getMessages' | 'listSessionElicitations';
+
+export class FakeFactoryGateway implements FactoryGateway, RunGateway {
   readonly sessions = new Map<string, RawSession>();
   readonly children = new Map<string, RawChildSession[]>();
   readonly homeWorkstreams = new Map<string, RawHomeWorkstream>();
   readonly transcripts = new Map<string, RawMessage[]>();
   readonly postedMessages: PostMessageParams[] = [];
 
+  readonly environments: RawEnvironment[] = [];
+  readonly computers: RawComputer[] = [];
+  readonly elicitations = new Map<string, SessionRequest[]>();
+  /** What `getRunSession` adds to a stored session: the credits Factory reports and the links it touched. */
+  readonly outcomes = new Map<string, { factoryCredits?: number; artifacts?: RunArtifact[] }>();
+  readonly launched: ExecuteDroidTurnParams[] = [];
+  readonly answered: Array<{ sessionId: string; requestId: string; response: RequestResponse }> = [];
+  readonly interrupted: string[] = [];
+  /** Factory's verdict on a launch. Replace it to refuse, stall or drop one. */
+  launch: (params: ExecuteDroidTurnParams) => Promise<{ sessionId: string; messageId: string }> =
+    async (params) => this.accept(params);
+  /**
+   * Pages messages as Factory does: newest first, continued from the id of the last row returned.
+   * Off by default, so the swarm suites keep the oldest-first offset paging they were written against.
+   */
+  newestFirst = false;
+  /** Runs before each of those reads is answered: a test counts, delays or fails reads here, or moves the session between two of them. */
+  onRead: (read: RunRead) => void | Promise<void> = () => {};
   readonly spaces = new Map<string, ContextSpaceInfo>();
   readonly docs = new Map<string, StoredDoc>();
   private versionCounter = 1;
@@ -261,9 +292,19 @@ export class FakeFactoryGateway implements FactoryGateway {
 
   async getMessages(
     sessionId: string,
-    params?: { limit?: number; cursor?: string; role?: 'user' | 'assistant' | 'tool' }
+    params?: { limit?: number; cursor?: string; role?: 'user' | 'assistant' | 'tool'; signal?: AbortSignal }
   ): Promise<{ messages: RawMessage[]; nextCursor?: string; hasMore: boolean }> {
+    await this.reading('getMessages', params?.signal);
     let list = [...(this.transcripts.get(sessionId) ?? [])];
+    if (this.newestFirst) {
+      list.reverse();
+      const after = params?.cursor === undefined ? -1 : list.findIndex((m) => m.id === params.cursor);
+      if (params?.cursor !== undefined && after < 0) return { messages: [], hasMore: false };
+      const rest = list.slice(after + 1).filter((m) => !params?.role || m.role === params.role);
+      const messages = rest.slice(0, params?.limit ?? 20);
+      const hasMore = messages.length < rest.length;
+      return { messages, ...(hasMore && { nextCursor: messages.at(-1)!.id }), hasMore };
+    }
     if (params?.role) {
       list = list.filter((m) => m.role === params.role);
     }
@@ -335,6 +376,97 @@ export class FakeFactoryGateway implements FactoryGateway {
     }
     const limit = params.limit ?? 20;
     return { sessions: results.slice(0, limit) };
+  }
+
+  /** Accepts a launch as Factory does: a new running session, or a follow-up in the target session. */
+  accept({ target, prompt }: ExecuteDroidTurnParams): { sessionId: string; messageId: string } {
+    const sessionId = target.kind === 'session' ? target.sessionId : randomUUID();
+    const session = this.sessions.get(sessionId);
+    if (session) session.status = 'running';
+    else if (target.kind === 'session') {
+      throw new FactoryApiError('executeDroidTurn', 404, { detail: 'Session does not exist.' });
+    } else this.addSession(makeSession({ sessionId, title: prompt.slice(0, 40), status: 'running' }));
+    const messageId = `msg_${randomUUID().slice(0, 8)}`;
+    this.addMessage(sessionId, {
+      id: messageId,
+      role: 'user',
+      content: [{ type: 'text', text: prompt }],
+      createdAt: this.nextTimestamp(),
+    });
+    return { sessionId, messageId };
+  }
+
+  /** Runs `onRead`, and gives up the moment the caller's deadline passes, as a request Factory is still answering does. */
+  private reading(read: RunRead, signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      signal?.throwIfAborted();
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      Promise.resolve(this.onRead(read)).then(resolve, reject);
+    });
+  }
+
+  async getRunSession(sessionId: string, signal?: AbortSignal): Promise<RunSession | null> {
+    await this.reading('getRunSession', signal);
+    const session = this.sessions.get(sessionId);
+    if (!session) return null;
+    const { factoryCredits, artifacts } = this.outcomes.get(sessionId) ?? {};
+    return {
+      sessionId,
+      status: session.status,
+      updatedAt: session.updatedAt,
+      ...(factoryCredits !== undefined && { factoryCredits }),
+      artifacts: artifacts ?? session.artifacts ?? [],
+    };
+  }
+
+  async listEnvironments(): Promise<RawEnvironment[]> {
+    return [...this.environments];
+  }
+
+  async listComputers(): Promise<RawComputer[]> {
+    return [...this.computers];
+  }
+
+  async executeDroidTurn(params: ExecuteDroidTurnParams): Promise<{ sessionId: string; messageId: string }> {
+    this.launched.push(params);
+    return this.launch(params);
+  }
+
+  private requireSession(op: string, sessionId: string): RawSession {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new FactoryApiError(op, 404, { detail: 'Session does not exist.' });
+    return session;
+  }
+
+  async listSessionElicitations(sessionId: string, signal?: AbortSignal): Promise<SessionRequest[]> {
+    await this.reading('listSessionElicitations', signal);
+    this.requireSession('listSessionElicitations', sessionId);
+    return [...(this.elicitations.get(sessionId) ?? [])];
+  }
+
+  async answerSessionElicitation(
+    sessionId: string,
+    requestId: string,
+    response: RequestResponse
+  ): Promise<{ requestId: string; selectedOption?: string }> {
+    this.requireSession('answerSessionElicitation', sessionId);
+    const pending = this.elicitations.get(sessionId) ?? [];
+    if (!pending.some((request) => request.requestId === requestId)) {
+      throw new FactoryApiError('answerSessionElicitation', 409, {
+        detail: 'This prompt is not pending.',
+        code: 'prompt_not_pending',
+      });
+    }
+    this.elicitations.set(sessionId, pending.filter((request) => request.requestId !== requestId));
+    this.answered.push({ sessionId, requestId, response });
+    return { requestId, ...('selectedOption' in response && { selectedOption: response.selectedOption }) };
+  }
+
+  async interruptSession(sessionId: string): Promise<{ status: RawSession['status'] }> {
+    const session = this.requireSession('interruptSession', sessionId);
+    this.interrupted.push(sessionId);
+    session.status = 'idle';
+    return { status: session.status };
   }
 
   async listContextSpaces(): Promise<ContextSpaceInfo[]> {
@@ -455,6 +587,14 @@ export function buildStandardFixture(): FakeFactoryGateway {
   return gw;
 }
 
+/** An MCP client connected to `server` in memory. */
+export async function connectInMemory(server: McpServer, clientName: string) {
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: clientName, version: '1.0.0' });
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  return { client, close: async () => Promise.all([client.close(), server.close()]) };
+}
+
 /** A real server over the standard fixture, with an MCP client connected to it in memory. */
 export async function connectTestClient() {
   const gw = buildStandardFixture();
@@ -462,8 +602,82 @@ export async function connectTestClient() {
     config: { apiKey: 'fk-test' },
     gateway: gw,
   });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: 'test-droid', version: '1.0.0' });
-  await Promise.all([runtime.server.connect(serverTransport), client.connect(clientTransport)]);
-  return { client, gw, boardStore: runtime.boardStore, close: async () => Promise.all([client.close(), runtime.server.close()]) };
+  return { ...(await connectInMemory(runtime.server, 'test-droid')), gw, boardStore: runtime.boardStore };
+}
+
+/** The `--external` server over a fake gateway that pages as Factory does, with an MCP client connected to it in memory. */
+export async function connectExternalClient(options: { gateway?: FakeFactoryGateway; clock?: Clock } = {}) {
+  const gw = options.gateway ?? new FakeFactoryGateway();
+  gw.newestFirst = true;
+  const { server } = createExternalMcpServer({
+    config: { apiKey: 'fk-test' },
+    gateway: gw,
+    ...(options.clock && { clock: options.clock }),
+  });
+  return { ...(await connectInMemory(server, 'test-host')), gw };
+}
+
+const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/**
+ * Virtual time. Only a `sleep` moves it: the clock steps to the earliest wake time once everything running
+ * has gone as far as it can without it, so a slow read, the poll beside it and the deadline over both land
+ * in the order real time would give them. What `after` and `deadline` schedule happens on the way there,
+ * before a sleeper due at the same moment, and never moves the clock itself.
+ */
+export class FakeClock implements Clock {
+  private ms = Date.now();
+  private readonly timers: Array<{ at: number; run: () => void; sleeper: boolean }> = [];
+  private turning = false;
+
+  now = (): number => this.ms;
+
+  sleep = (ms: number): Promise<void> =>
+    new Promise((wake) => {
+      this.timers.push({ at: this.ms + ms, run: wake, sleeper: true });
+      void this.turn();
+    });
+
+  deadline = (ms: number): AbortSignal => {
+    const expiry = new AbortController();
+    this.after(ms, () => expiry.abort(new DOMException('The deadline passed.', 'TimeoutError')));
+    return expiry.signal;
+  };
+
+  /** Changes the world once `ms` more have passed. */
+  after(ms: number, change: () => void): void {
+    this.timers.push({ at: this.ms + ms, run: change, sleeper: false });
+  }
+
+  /** Lets `ms` pass with nobody asleep. */
+  advance(ms: number): void {
+    this.ms += ms;
+  }
+
+  private async turn(): Promise<void> {
+    if (this.turning) return;
+    this.turning = true;
+    for (;;) {
+      await settled();
+      if (!this.timers.some((timer) => timer.sleeper)) break;
+      const next = this.timers.reduce((first, timer) =>
+        timer.at < first.at || (timer.at === first.at && first.sleeper && !timer.sleeper) ? timer : first
+      );
+      this.timers.splice(this.timers.indexOf(next), 1);
+      this.ms = Math.max(this.ms, next.at);
+      next.run();
+    }
+    this.turning = false;
+  }
+}
+
+/** A promise a test settles by hand. */
+export function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }
