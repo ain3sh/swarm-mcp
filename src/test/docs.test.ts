@@ -37,8 +37,8 @@ const PRICING_HTML = `<!DOCTYPE html><html><head><title>Factory Pricing</title><
 <li>Connect your own API keys or custom endpoint</li></ul><a href="/download">Download</a></div>
 <div><h2>Pro</h2><button>Pro</button><button>Plus</button><button>Max</button><p>$20</p><p>/<!-- -->mo</p><p>per individual</p>
 <p>Complete software development agents for individuals.</p><ul><li>Desktop / CLI / SDK</li><li>Full model availability</li></ul>
-<a href="/pro">Get Pro</a><p>$100/mo per individual</p><p>Everything in Pro, and:</p><ul><li>~5x the usage of Pro</li></ul>
-<a href="/plus">Get Plus</a><p>$200/mo per individual</p><p>Everything in Pro, and:</p><ul><li>~10x the usage of Pro</li></ul><a href="/max">Get Max</a></div>
+<a href="/pro">Get Pro</a><div aria-hidden="true"><p>$100/mo per individual</p><p>Everything in Pro, and:</p><ul><li>~5x the usage of Pro</li></ul>
+<a href="/plus">Get Plus</a></div><p hidden>Old rate $10/mo</p><p>$200/mo per individual</p><p>Everything in Pro, and:</p><ul><li>~10x the usage of Pro</li></ul><a href="/max">Get Max</a></div>
 <div><h2>Teams</h2><p><span>$60</span></p><p>/<!-- -->mo</p><p>per team, plus $40/mo per individual</p>
 <ul><li>\u2022</li><li>Everything in Pro, for your whole team</li><li>Up to 10 seats with centralized billing</li></ul>
 <svg viewBox="0 0 1 1"><path d="M0"/></svg><a href="/signup">Get Teams</a></div>
@@ -225,7 +225,8 @@ describe('factory:// resources', () => {
       expect(text).toContain('Teams\n$60\n/mo\nper team, plus $40/mo per individual');
       expect(text).toContain('three rolling windows, 5-hour, 7-day, and 30-day');
       expect(text).toContain('custom limits and contract terms');
-      expect(text).not.toMatch(/\$999|:host|Home|©/);
+      expect(text).toContain('$100/mo per individual');
+      expect(text).not.toMatch(/\$999|:host|Home|©|Old rate/);
     });
   });
 
@@ -257,6 +258,83 @@ describe('factory:// resources', () => {
     await withClient(redesigned.fetch, async (client) => {
       await expect(readText(client, 'factory://pricing')).rejects.toThrow('https://factory.com/pricing has no <main> content');
     });
+  });
+});
+
+function html(body: string): Response {
+  return new Response(body, { headers: { 'content-type': 'text/html' } });
+}
+
+/** A body of `total` bytes that records how much of it was read. */
+function streamed(total: number) {
+  const chunk = new TextEncoder().encode('x'.repeat(64 * 1024));
+  const pulled = { bytes: 0 };
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (pulled.bytes >= total) return controller.close();
+      pulled.bytes += chunk.byteLength;
+      controller.enqueue(chunk);
+    },
+  });
+  return { body, pulled };
+}
+
+describe('what PublishedDocs refuses to pass on', () => {
+  const PRICING = 'https://factory.com/pricing';
+  it.each([
+    ['a loading shell whose only price is hidden', () => html('<main><span hidden>Old rate $10</span><script>$20</script><strong>Loading...</strong></main>'), `${PRICING} shows no prices`],
+    ['an empty <main>', () => html('<main></main>'), `${PRICING} has no readable text`],
+    ['a page without <main>', () => html('<html>none</html>'), `${PRICING} has no <main> content`],
+    ['a body over the byte cap', () => html(`<main>${'x'.repeat(2_000_000)}</main>`), `${PRICING} is larger than 1.5 MiB`],
+    [
+      'a redirect to another origin',
+      () => new Response(null, { status: 302, headers: { location: 'https://not-factory.example/pricing' } }),
+      `${PRICING} redirected to https://not-factory.example/pricing, and redirects are not followed`,
+    ],
+  ])('fails factory://pricing on %s, naming the URL and the cause', async (_case, response, message) => {
+    const { fetch, requests } = site({ [PRICING]: async () => response() });
+    await withClient(fetch, async (client) => {
+      await expect(readText(client, 'factory://pricing')).rejects.toThrow(`Factory's published docs could not be read: ${message}.`);
+    });
+    expect(requests.map((r) => new URL(r.url).origin)).not.toContain('https://not-factory.example');
+  });
+
+  it('asks fetch not to follow redirects', async () => {
+    const inits: Array<RequestInit | undefined> = [];
+    const { fetch } = site();
+    const recording: Fetch = (input, init) => {
+      inits.push(init);
+      return fetch(input, init);
+    };
+    await withClient(recording, async (client) => {
+      await readText(client, 'factory://pricing');
+    });
+    expect(inits.map((init) => init?.redirect)).toEqual(['manual', 'manual', 'manual']);
+  });
+
+  it('stops reading at the byte cap, and reads no body of a failed answer', async () => {
+    const big = streamed(8 * 1024 * 1024);
+    const oversized = site({
+      'https://factory.com/pricing': async () => new Response(big.body, { headers: { 'content-type': 'text/html' } }),
+    });
+    await expect(new PublishedDocs({ fetch: oversized.fetch }).read('pricing')).rejects.toThrow('is larger than 1.5 MiB');
+    expect(big.pulled.bytes).toBeLessThanOrEqual(1.5 * 1024 * 1024 + 2 * 64 * 1024);
+
+    const failed = streamed(1024 * 1024);
+    const unavailable = site({ [`${DOCS}/pricing/individuals.md`]: async () => new Response(failed.body, { status: 503 }) });
+    await expect(new PublishedDocs({ fetch: unavailable.fetch }).read('pricing')).rejects.toThrow('answered HTTP 503');
+    expect(failed.pulled.bytes).toBeLessThanOrEqual(64 * 1024);
+  });
+
+  it('never reads an index entry hosted outside docs.factory.com', async () => {
+    const { fetch, requests } = site({
+      [`${DOCS}/llms.txt`]: async () => new Response('- [Feature](https://not-factory.example/feature.md): Match a feature.\n'),
+    });
+    await withClient(fetch, async (client) => {
+      const result = await client.callTool({ name: 'search_docs', arguments: { query: 'feature' } });
+      expect(result.structuredContent).toEqual({ matches: [] });
+    });
+    expect(requests.map((r) => r.url)).toEqual([`${DOCS}/llms.txt`]);
   });
 });
 

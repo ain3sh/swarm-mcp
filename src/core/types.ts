@@ -69,18 +69,27 @@ export type RunTarget =
   | { kind: 'computer'; computerId: string }
   | { kind: 'session'; sessionId: string };
 
-/** A prompt a session is blocked on, in the fields the caller needs to answer it by `requestId`. */
+/** A prompt a session is blocked on, with what a person needs to decide it and the `requestId` to answer it by. */
 export type SessionRequest =
   | {
       type: 'permission';
       requestId: string;
-      actions: Array<{ tool: string; confirmationType: string; input: Record<string, unknown> }>;
+      /** `details` is Factory's own account of each proposed action: its kind in `type`, the command or file, and its risk. */
+      actions: Array<{ tool: string; input: Record<string, unknown>; details: { type: string } & Record<string, unknown> }>;
       options: Array<{ label: string; value: string }>;
     }
   | {
       type: 'ask-user';
       requestId: string;
-      questions: Array<{ index: number; topic: string; question: string; options: string[]; multiSelect?: boolean }>;
+      questions: Array<{
+        index: number;
+        topic: string;
+        question: string;
+        context?: string;
+        options: string[];
+        optionDescriptions?: string[];
+        multiSelect?: boolean;
+      }>;
     };
 
 /** An answer to a `SessionRequest`: `answers` or `cancelled` for `ask-user`, `selectedOption` for `permission`. */
@@ -149,7 +158,7 @@ export function compactArtifacts(
 }
 
 /** Orders artifacts PRs first, then issues, documents and other links, keeping Factory's order within each group. */
-export function rankArtifacts(artifacts: readonly SessionArtifact[]): SessionArtifact[] {
+export function rankArtifacts<T extends SessionArtifact>(artifacts: readonly T[]): T[] {
   return artifacts.toSorted((a, b) => ARTIFACT_PRIORITY(a) - ARTIFACT_PRIORITY(b));
 }
 

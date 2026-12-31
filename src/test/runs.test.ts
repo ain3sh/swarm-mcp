@@ -4,25 +4,48 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { FactoryApiError, type ExecuteDroidTurnParams } from '../core/gateway.js';
-import { RunService } from '../runs/runs.js';
-import { deferred, FakeClock, FakeFactoryGateway } from './fixture.js';
+import type { SessionRequest } from '../core/types.js';
+import { MAX_WAIT_SECONDS, RunService, SETTLED_LAUNCH_TTL_MS, type Clock, type Run } from '../runs/runs.js';
+import { deferred, FakeClock, FakeFactoryGateway, makeSession } from './fixture.js';
 
 const TARGET = { kind: 'environment', environmentId: 'env-1' } as const;
 const ANSWER = 'Done.';
+const QUESTION: SessionRequest = {
+  type: 'ask-user',
+  requestId: 'req-1',
+  questions: [{ index: 0, topic: 'Currency', question: 'Which currency?', options: ['JPY', 'USD'] }],
+};
+/** A waiting `get` looks again every five seconds, and keeps the last two of its wait for a final look. */
+const POLL_MS = 5_000;
+const LAST_LOOK_MS = 2_000;
 
 type Receipt = { sessionId: string; messageId: string };
 type Verdict = 'accept' | 'refuse' | 'outage' | 'drop';
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+/** A gateway that pages as Factory does. */
+function factory(): FakeFactoryGateway {
+  const gw = new FakeFactoryGateway();
+  gw.newestFirst = true;
+  return gw;
+}
+
+/** Factory moves a session's `updatedAt` with every status write. */
+function setStatus(gw: FakeFactoryGateway, sessionId: string, status: 'idle' | 'running'): void {
+  const session = gw.sessions.get(sessionId)!;
+  session.status = status;
+  session.updatedAt += 1;
+}
+
 function answer(gw: FakeFactoryGateway, sessionId: string): void {
   gw.addMessage(sessionId, { id: `a_${randomUUID().slice(0, 8)}`, role: 'assistant', content: [{ type: 'text', text: ANSWER }] });
-  gw.sessions.get(sessionId)!.status = 'idle';
+  setStatus(gw, sessionId, 'idle');
 }
 
 /** The real service over a gateway whose launches wait for the test's verdict, as a launch waits on provisioning. */
 class Desk {
-  readonly gw = new FakeFactoryGateway();
+  readonly gw = factory();
   readonly clock = new FakeClock();
   readonly runs = new RunService(this.gw, this.clock);
   /** The prompt each handle was started with: every start sends a distinct one, so it names the launch. */
@@ -59,9 +82,7 @@ class Desk {
 
 type Expected =
   | { outcome: 'starting' }
-  | ({ outcome: 'accepted'; answered: boolean } & Receipt)
-  | { outcome: 'rejected' }
-  | { outcome: 'unclear' };
+  | ({ settledAt: number } & (({ outcome: 'accepted'; answered: boolean } & Receipt) | { outcome: 'rejected' } | { outcome: 'unclear' }));
 
 interface Model {
   runs: Map<string, Expected>;
@@ -84,9 +105,12 @@ class Settle implements Step {
     const starting = [...model.runs].filter(([, run]) => run.outcome === 'starting');
     const [runId] = starting[this.pick % starting.length]!;
     const receipt = await desk.settle(runId, this.verdict);
+    const settledAt = desk.clock.now();
     model.runs.set(
       runId,
-      receipt ? { outcome: 'accepted', answered: false, ...receipt } : { outcome: this.verdict === 'refuse' ? 'rejected' : 'unclear' }
+      receipt
+        ? { outcome: 'accepted', answered: false, settledAt, ...receipt }
+        : { outcome: this.verdict === 'refuse' ? 'rejected' : 'unclear', settledAt }
     );
   }
   toString = () => `settle(${this.pick}, ${this.verdict})`;
@@ -106,6 +130,15 @@ class Answer implements Step {
   toString = () => `answer(${this.pick})`;
 }
 
+class Pass implements Step {
+  constructor(readonly ms: number) {}
+  check = () => true;
+  async run(_model: Model, desk: Desk) {
+    desk.clock.advance(this.ms);
+  }
+  toString = () => `pass(${this.ms}ms)`;
+}
+
 /** `held` asks by the handle start returned, `durable` by the one any process can read, `foreign` by one nobody issued. */
 type Handle = 'held' | 'durable' | 'foreign';
 
@@ -115,32 +148,35 @@ class Get implements Step {
   async run(model: Model, desk: Desk) {
     const issued = [...model.runs];
     const [held, expected] = this.handle === 'foreign' || issued.length === 0 ? [randomUUID(), undefined] : issued[this.pick % issued.length]!;
-    const durable = expected?.outcome === 'accepted' ? `${expected.sessionId}:${expected.messageId}` : held;
+    const durable = this.handle === 'durable' && expected?.outcome === 'accepted';
     const before = desk.clock.now();
-    const run = await desk.runs.get(this.handle === 'durable' ? durable : held, this.waitSeconds);
+    const run = await desk.runs.get(durable ? `${expected.sessionId}:${expected.messageId}` : held, this.waitSeconds);
     const waited = desk.clock.now() - before;
-    const full = this.waitSeconds * 1000;
+    // With instant reads, a wait that finds nothing new ends at its last look.
+    const lastLook = Math.max(0, this.waitSeconds * 1000 - LAST_LOOK_MS);
+    const neverHeld = { runId: held, state: 'unknown', check: expect.any(String) };
+    // A held handle answers until an hour after Factory settled its launch; a durable one answers from Factory, always.
+    const forgottenIn = durable || !expected || expected.outcome === 'starting' ? Infinity : expected.settledAt + SETTLED_LAUNCH_TTL_MS - before;
 
-    switch (expected?.outcome) {
-      case undefined:
-        expect([run, waited]).toEqual([{ runId: held, state: 'unknown', check: expect.any(String) }, 0]);
-        break;
-      case 'starting':
-        expect([run, waited]).toEqual([{ runId: held, state: 'starting' }, full]);
-        break;
-      case 'rejected':
-        expect([run, waited]).toEqual([{ runId: held, state: 'failed', reason: expect.stringContaining('Out of credits.') }, 0]);
-        break;
-      case 'unclear':
-        expect([run, waited]).toEqual([{ runId: held, state: 'unknown', check: expect.any(String) }, 0]);
-        break;
-      case 'accepted':
-        expect(run).toMatchObject({
-          runId: durable,
-          sessionId: expected.sessionId,
-          ...(expected.answered ? { state: 'complete', answer: ANSWER } : { state: 'running' }),
-        });
-        expect(waited).toBe(expected.answered ? 0 : full);
+    if (!expected || forgottenIn <= 0) {
+      expect([run, waited]).toEqual([neverHeld, 0]);
+    } else if (expected.outcome === 'starting') {
+      expect([run, waited]).toEqual([{ runId: held, state: 'starting' }, lastLook]);
+    } else if (expected.outcome === 'rejected') {
+      expect([run, waited]).toEqual([{ runId: held, state: 'failed', reason: expect.stringContaining('Out of credits.') }, 0]);
+    } else if (expected.outcome === 'unclear') {
+      expect([run, waited]).toEqual([neverHeld, 0]);
+    } else if (expected.answered) {
+      expect(run).toMatchObject({ runId: `${expected.sessionId}:${expected.messageId}`, sessionId: expected.sessionId, state: 'complete', answer: ANSWER });
+      expect(waited).toBe(0);
+    } else {
+      // Still working: the wait runs out, unless one of its looks comes after the handle was forgotten.
+      if (forgottenIn <= lastLook) {
+        expect([run, waited]).toEqual([neverHeld, Math.min(Math.ceil(forgottenIn / POLL_MS) * POLL_MS, lastLook)]);
+      } else {
+        expect(run).toMatchObject({ runId: `${expected.sessionId}:${expected.messageId}`, sessionId: expected.sessionId, state: 'running' });
+        expect(waited).toBe(lastLook);
+      }
     }
     expect(desk.gw.launched.map((launch) => launch.prompt)).toEqual([...desk.prompts.values()]);
   }
@@ -148,17 +184,23 @@ class Get implements Step {
 }
 
 describe('RunService launches', () => {
-  it('sends each launch once and reports every handle by what Factory said about it, over any history', async () => {
+  it('sends each launch once, reports every handle by what Factory said about it, and holds a settled launch for an hour and a starting one for good, over any history', async () => {
     const steps = fc.commands(
       [
         fc.constant(new Start()),
-        fc.tuple(fc.nat(), fc.constantFrom<Verdict>('accept', 'refuse', 'outage', 'drop')).map(([pick, verdict]) => new Settle(pick, verdict)),
+        fc.tuple(fc.nat(), fc.constantFrom<Verdict>('accept', 'accept', 'accept', 'refuse', 'outage', 'drop')).map(([pick, verdict]) => new Settle(pick, verdict)),
         fc.nat().map((pick) => new Answer(pick)),
         fc
-          .tuple(fc.nat(), fc.integer({ min: 0, max: 20 }), fc.constantFrom<Handle>('held', 'durable', 'foreign'))
+          .oneof(
+            fc.integer({ min: 0, max: 2 * SETTLED_LAUNCH_TTL_MS }),
+            fc.constantFrom(SETTLED_LAUNCH_TTL_MS, SETTLED_LAUNCH_TTL_MS - 1, SETTLED_LAUNCH_TTL_MS - 7_000)
+          )
+          .map((ms) => new Pass(ms)),
+        fc
+          .tuple(fc.nat(), fc.integer({ min: 0, max: MAX_WAIT_SECONDS }), fc.constantFrom<Handle>('held', 'held', 'held', 'durable', 'durable', 'foreign'))
           .map(([pick, waitSeconds, handle]) => new Get(pick, waitSeconds, handle)),
       ],
-      { maxCommands: 40 }
+      { maxCommands: 40, size: 'max' }
     );
     await fc.assert(
       fc.asyncProperty(steps, async (history) => {
@@ -170,78 +212,123 @@ describe('RunService launches', () => {
     );
   });
 
-  it('gives two watchers of one launch one launch, one session, and no answer before it exists', async () => {
+  it('gives two watchers of one follow-up one launch, and an answer only once the request has its own, whatever order they and the session move in', async () => {
+    const SESSION = '66666666-6666-4666-8666-666666666661';
     await fc.assert(
-      fc.asyncProperty(fc.scheduler(), fc.integer({ min: 0, max: 6 }), fc.integer({ min: 0, max: 6 }), async (s, waitA, waitB) => {
-        const gw = new FakeFactoryGateway();
-        const clock = new FakeClock();
-        gw.launch = s.scheduleFunction(async (params: ExecuteDroidTurnParams) => gw.accept(params));
-        gw.getSession = s.scheduleFunction(gw.getSession.bind(gw));
+      fc.asyncProperty(fc.scheduler(), fc.integer({ min: 1, max: 5 }), fc.integer({ min: 1, max: 5 }), async (s, looksA, looksB) => {
+        const gw = factory();
+        gw.addSession(makeSession({ sessionId: SESSION, status: 'idle' }));
+        gw.addMessage(SESSION, { id: 'm0', role: 'user', content: [{ type: 'text', text: 'An earlier request.' }] });
+        gw.addMessage(SESSION, { id: 'a0', role: 'assistant', content: [{ type: 'text', text: 'Its answer.' }] });
+        const session = gw.sessions.get(SESSION)!;
+        let finished = false;
+        gw.launch = s.scheduleFunction(async (params: ExecuteDroidTurnParams) => {
+          const receipt = gw.accept(params);
+          // Factory accepts a follow-up before the computer picks it up, so the session still reads idle from the turn before.
+          session.status = 'idle';
+          s.scheduleSequence([
+            async () => {
+              setStatus(gw, SESSION, 'running');
+              // No label marks this note as progress: a look that reads it must not take it for the answer.
+              gw.addMessage(SESSION, { id: 'w1', role: 'assistant', content: [{ type: 'text', text: 'Looking.' }] });
+            },
+            async () => {
+              answer(gw, SESSION);
+              finished = true;
+            },
+          ]);
+          return receipt;
+        });
+        gw.getRunSession = s.scheduleFunction(gw.getRunSession.bind(gw));
         gw.getMessages = s.scheduleFunction(gw.getMessages.bind(gw));
         gw.listSessionElicitations = s.scheduleFunction(gw.listSessionElicitations.bind(gw));
-        clock.sleep = s.scheduleFunction(clock.sleep);
-        const runs = new RunService(gw, clock);
+        const runs = new RunService(gw, new FakeClock());
 
-        const { runId } = runs.start(TARGET, 'Fix it.');
-        let answered = false;
-        void s.schedule(Promise.resolve()).then(() => {
-          const [sessionId] = [...gw.sessions.keys()];
-          if (!sessionId) return;
-          answer(gw, sessionId);
-          answered = true;
-        });
-        const seen = await s.waitFor(Promise.all([runs.get(runId, waitA), runs.get(runId, waitB)]));
+        const { runId } = runs.start({ kind: 'session', sessionId: SESSION }, 'Fix it.');
+        const watch = async (looks: number) => {
+          const seen: Run[] = [];
+          for (let look = 0; look < looks; look++) {
+            // The scheduler decides how far the launch and the session move before each look.
+            await s.schedule(Promise.resolve(), 'look');
+            seen.push(await runs.get(runId));
+          }
+          return seen;
+        };
+        const watchers = await s.waitFor(Promise.all([watch(looksA), watch(looksB)]));
 
         expect(gw.launched).toHaveLength(1);
-        const [sessionId] = [...gw.sessions.keys()];
-        for (const run of seen) {
-          if (run.state === 'starting') {
-            expect(run).toEqual({ runId, state: 'starting' });
-            continue;
+        for (const seen of watchers) {
+          for (const run of seen) {
+            if (run.state === 'starting') {
+              expect(run).toEqual({ runId, state: 'starting' });
+              continue;
+            }
+            expect(run).toMatchObject({ runId: `${SESSION}:${gw.transcripts.get(SESSION)![2]!.id}`, sessionId: SESSION });
+            expect(['running', 'complete']).toContain(run.state);
+            if (run.state === 'complete') expect(run.answer).toBe(ANSWER);
           }
-          expect(['running', 'complete']).toContain(run.state);
-          expect(run).toMatchObject({ runId: `${sessionId}:${gw.transcripts.get(sessionId!)![0]!.id}`, sessionId });
-          if (run.state === 'complete') expect([answered, run.answer]).toEqual([true, ANSWER]);
+          const answeredAt = seen.findIndex((run) => run.state === 'complete');
+          if (answeredAt >= 0) expect(seen.slice(answeredAt).map((run) => run.state)).toEqual(seen.slice(answeredAt).map(() => 'complete'));
+          if (!finished) expect(answeredAt).toBe(-1);
         }
-        expect(clock.slept.reduce((total, ms) => total + ms, 0)).toBeLessThanOrEqual((waitA + waitB) * 1000);
       })
     );
   });
 });
 
 describe('RunService wait', () => {
-  it('returns at the first look that finds the answer, and otherwise exactly when its time is up', async () => {
+  it('finishes its first look, then never starts one at or past the deadline, never outlasts it, never pauses without looking again, and returns as soon as a look finds the request settled or asking', async () => {
     await fc.assert(
       fc.asyncProperty(
-        fc.integer({ min: 0, max: 20 }),
-        fc.option(fc.integer({ min: 0, max: 25_000 }), { nil: undefined }),
-        async (waitSeconds, answeredAfterMs) => {
-          const gw = new FakeFactoryGateway();
+        fc.integer({ min: 0, max: MAX_WAIT_SECONDS }),
+        fc.integer({ min: 0, max: 4_000 }),
+        fc.option(fc.record({ at: fc.integer({ min: 0, max: 30_000 }), kind: fc.constantFrom('answer' as const, 'ask' as const) }), { nil: undefined }),
+        async (waitSeconds, latency, turn) => {
+          const gw = factory();
           const clock = new FakeClock();
-          const runs = new RunService(gw, clock);
           const { sessionId, messageId } = gw.accept({ target: TARGET, prompt: 'Fix it.' });
           const start = clock.now();
-          const answerWhenDue = () => {
-            const due = answeredAfterMs !== undefined && clock.now() - start >= answeredAfterMs;
-            if (due && gw.sessions.get(sessionId)!.status !== 'idle') answer(gw, sessionId);
-          };
-          answerWhenDue();
-          clock.onSleep = answerWhenDue;
-
-          const run = await runs.get(`${sessionId}:${messageId}`, waitSeconds);
-          const waited = clock.now() - start;
           const budget = waitSeconds * 1000;
+          let paused = false;
+          let pauseEnd = 0;
+          const reads: Array<{ at: number; firstLook: boolean }> = [];
+          gw.onRead = () => {
+            reads.push({ at: clock.now() - start, firstLook: !paused });
+            return clock.sleep(latency);
+          };
+          const paced: Clock = {
+            now: clock.now,
+            deadline: clock.deadline,
+            sleep: (ms) => {
+              paused = true;
+              pauseEnd = clock.now() - start + ms;
+              return clock.sleep(ms);
+            },
+          };
+          if (turn) clock.after(turn.at, () => (turn.kind === 'answer' ? answer(gw, sessionId) : void gw.elicitations.set(sessionId, [QUESTION])));
 
-          if (answeredAfterMs !== undefined && answeredAfterMs <= budget) {
-            expect(run).toMatchObject({ state: 'complete', answer: ANSWER });
-            expect(waited).toBeGreaterThanOrEqual(answeredAfterMs);
-            expect(waited - answeredAfterMs).toBeLessThan(clock.slept.at(-1) ?? 1);
+          const run = await new RunService(gw, paced).get(`${sessionId}:${messageId}`, waitSeconds);
+          const waited = clock.now() - start;
+          // Every look of this session makes the same reads one after another, so each takes as long as the first.
+          const look = reads.filter((read) => read.firstLook).length * latency;
+          // After the turn, a look that began before it ends, one pause passes, and the next look sees it.
+          const seenBy = turn && turn.at + look + POLL_MS + look;
+
+          expect(reads.filter((read) => !read.firstLook && read.at >= budget)).toEqual([]);
+          expect(waited).toBeLessThanOrEqual(Math.max(budget, look));
+          expect(reads.at(-1)!.at).toBeGreaterThanOrEqual(pauseEnd);
+          if (run.state === 'running') {
+            expect(waited).toBeGreaterThanOrEqual(Math.max(look, budget - LAST_LOOK_MS));
+            if (seenBy !== undefined) expect(seenBy).toBeGreaterThan(budget);
           } else {
-            expect(run).toMatchObject({ state: 'running' });
-            expect(waited).toBe(budget);
+            expect(run).toMatchObject(turn?.kind === 'answer' ? { state: 'complete', answer: ANSWER } : { state: 'needs_input', requests: [QUESTION] });
+            expect(waited).toBeGreaterThanOrEqual(turn!.at);
+            expect(waited).toBeLessThanOrEqual(seenBy!);
           }
         }
-      )
+      ),
+      // The reviewer's overrun: a one-second wait over reads slow enough that a second look cannot finish in it.
+      { examples: [[1, 200, undefined]] }
     );
   });
 });

@@ -1,22 +1,24 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
-import type { FactoryGateway } from '../../core/gateway.js';
+import type { RunGateway } from '../../core/gateway.js';
 import type { RunService } from '../../runs/runs.js';
 import type { SwarmSearchService } from '../../sessions/search.js';
-import type { SwarmTranscriptService } from '../../sessions/transcript.js';
+import { formatMessages } from '../../sessions/transcript.js';
 import { requestSchema, sessionIdInput, sessionOutcomeShape, sessionStatusSchema, structuredResult } from '../schemas.js';
+
+/** Longest text one message returns, as the swarm reader's default. */
+const MAX_MESSAGE_CHARS = 2000;
 
 export function registerExternalSessionTools(
   server: McpServer,
   deps: {
-    gateway: FactoryGateway;
+    gateway: RunGateway;
     runs: RunService;
     search: SwarmSearchService;
-    transcripts: SwarmTranscriptService;
   }
 ): void {
-  const { gateway, runs, search, transcripts } = deps;
+  const { gateway, runs, search } = deps;
 
   server.registerTool(
     'find_sessions',
@@ -61,11 +63,11 @@ export function registerExternalSessionTools(
     {
       title: 'Read a Droid Session',
       description:
-        "Read a session's newest messages, or an older page with `cursor`. `status` says what its computer is doing (`pending`, `running`, `idle`), not whether a request succeeded: pass `latestRunId` to `get_run` for the newest request's outcome. `requests` are prompts it is blocked on; answer them with `answer_request`.",
+        "Read a session as a person sees it: its newest visible messages, or an older page with `cursor`. `status` says what its computer is doing (`pending`, `running`, `idle`), not whether a request succeeded: pass `latestRunId`, the newest request among the messages read, to `get_run` for its outcome. `requests` are prompts it is blocked on; answer them with `answer_request`. `latestRunId` and `requests` come with the newest page only; when `requests` could not be read, `note` says why.",
       inputSchema: z
         .object({
           sessionId: sessionIdInput,
-          cursor: z.string().trim().min(1).optional().describe('`nextCursor` from a previous call.'),
+          cursor: z.string().trim().min(1).optional().describe('`nextCursor` from a previous call: the page before it.'),
         })
         .strict(),
       outputSchema: z.object({
@@ -82,19 +84,17 @@ export function registerExternalSessionTools(
           })
         ),
         nextCursor: z.string().optional(),
-        requests: z.array(requestSchema),
+        requests: z.array(requestSchema).optional(),
+        note: z.string().optional(),
         ...sessionOutcomeShape,
       }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     async ({ sessionId, cursor }) => {
-      // In order, so a session that cannot be read fails once, with the transcript reader's error.
-      const page = await transcripts.readSession({ sessionId, ...(cursor && { cursor }) });
-      const state = await runs.session(page.session.sessionId);
+      const { messages, ...view } = await runs.read(sessionId, cursor);
       return structuredResult({
-        ...state,
-        messages: page.messages,
-        ...(page.nextCursor && { nextCursor: page.nextCursor }),
+        ...view,
+        messages: formatMessages(messages, { baseOffset: 0, includeToolInputs: false, maxChars: MAX_MESSAGE_CHARS }),
       });
     }
   );
@@ -104,7 +104,7 @@ export function registerExternalSessionTools(
     {
       title: 'Answer a Droid Request',
       description:
-        "Answer one prompt a session is blocked on, relaying the user's own choice. For an `ask-user` request send `{answers}` with one entry per question, or `{cancelled:true}`; for a `permission` request send `{selectedOption}` with one of its `options[].value`. A 409 `prompt_not_pending` means it was already answered or its turn ended: read the session again. This starts no new run.",
+        "Answer one prompt a session is blocked on, relaying the user's own choice. Show them what they are deciding first: a question's `context` and each option's entry in `optionDescriptions`; a permission's `actions[].details`, Factory's account of the command or file and its `impactLevel` and `riskLevelReason`. For an `ask-user` request send `{answers}` with one entry per question, or `{cancelled:true}`; for a `permission` request send `{selectedOption}` with one of its `options[].value`. A 409 `prompt_not_pending` means it was already answered or its turn ended: read the session again. This starts no new run.",
       inputSchema: z
         .object({
           sessionId: sessionIdInput,

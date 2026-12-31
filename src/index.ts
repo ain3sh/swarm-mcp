@@ -3,8 +3,6 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 
 import { runBoards } from './boards.js';
 import { loadConfigFromEnv } from './core/types.js';
-import { createExternalMcpServer } from './mcp/external.js';
-import { createSwarmMcpServer } from './mcp/server.js';
 
 const boards = process.argv[2] === 'boards';
 const external = process.argv.includes('--external');
@@ -16,7 +14,10 @@ async function main(): Promise<void> {
     return;
   }
   const config = loadConfigFromEnv(process.env);
-  const { server } = external ? createExternalMcpServer({ config }) : createSwarmMcpServer({ config });
+  // Each mode loads only its own server.
+  const { server } = external
+    ? (await import('./mcp/external.js')).createExternalMcpServer({ config })
+    : (await import('./mcp/server.js')).createSwarmMcpServer({ config });
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }

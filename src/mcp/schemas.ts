@@ -52,7 +52,13 @@ export const requestSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('permission'),
     requestId: z.string(),
-    actions: z.array(z.object({ tool: z.string(), confirmationType: z.string(), input: z.record(z.unknown()) })),
+    actions: z.array(
+      z.object({
+        tool: z.string(),
+        input: z.record(z.unknown()),
+        details: z.object({ type: z.string() }).passthrough(),
+      })
+    ),
     options: z.array(z.object({ label: z.string(), value: z.string() })),
   }),
   z.object({
@@ -63,16 +69,18 @@ export const requestSchema = z.discriminatedUnion('type', [
         index: z.number(),
         topic: z.string(),
         question: z.string(),
+        context: z.string().optional(),
         options: z.array(z.string()),
+        optionDescriptions: z.array(z.string()).optional(),
         multiSelect: z.boolean().optional(),
       })
     ),
   }),
 ]);
 
-/** What a session has produced: the links it touched, PRs first, and its cumulative credits when Factory reports them. */
+/** What a session has produced: the links it touched, PRs first, with what it did to each, and its cumulative credits when Factory reports them. */
 export const sessionOutcomeShape = {
-  artifacts: z.array(artifactSchema),
+  artifacts: z.array(artifactSchema.extend({ action: z.string().optional() })),
   artifactCount: z.number(),
   factoryCredits: z.number().optional(),
 };

@@ -9,8 +9,8 @@ const FIRST_RUN = `## First run
 
 1. **Choose a target.** Call \`list_targets\` with a name or repository and pass the returned \`target\` unchanged. An environment target starts a fresh computer and session, a computer target starts a session on a machine you own, and a session target continues a session you own. If two targets match, ask which one.
 2. **Delegate.** Call \`start_run\` with the target and a prompt; the \`delegate\` prompt drafts one. It returns a \`runId\` before the computer is ready.
-3. **Check.** Call \`get_run\` with the \`runId\`, and pass \`waitSeconds\` (up to ${MAX_WAIT_SECONDS}) to wait for an answer, a question or a stop. \`needs_input\` carries \`requests[]\`: relay the user's answer with \`answer_request\`. \`complete\` carries the answer, with artifacts and credits when Factory reports them.
-4. **Follow up.** Call \`start_run\` with \`{kind: "session", sessionId}\` from the result. If the \`runId\` is lost, \`find_sessions\` with a phrase from the prompt, then \`read_session\` for \`latestRunId\`.
+3. **Check.** Call \`get_run\` with the \`runId\`, and pass \`waitSeconds\` (up to ${MAX_WAIT_SECONDS}) to wait for an answer, a question or a stop. \`needs_input\` carries \`requests[]\`: relay the user's answer with \`answer_request\`. \`complete\` carries the answer, with artifacts and credits when Factory reports them. \`unknown\` means Factory's data cannot settle the outcome: show the user its \`check\`, the session link in it, and any \`progress\` text instead of guessing.
+4. **Follow up.** Call \`start_run\` with \`{kind: "session", sessionId}\` from the result. If the \`runId\` is lost, try \`find_sessions\` with a phrase from the prompt (it can miss), then \`read_session\` for \`latestRunId\`. Never start the request again before checking.
 
 \`stop_session\` interrupts the current work; it does not undo edits.`;
 

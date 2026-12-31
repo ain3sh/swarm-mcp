@@ -5,8 +5,10 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { describe, expect, it } from 'vitest';
 
-import { FactoryApiError, type RawMessage, type RawSession } from '../core/gateway.js';
-import { connectExternalClient, deferred, FakeClock, FakeFactoryGateway, makeSession } from './fixture.js';
+import { FactoryApiError, type RawMessage, type RawSession, type RunArtifact } from '../core/gateway.js';
+import type { SessionRequest } from '../core/types.js';
+import { MAX_WAIT_SECONDS } from '../runs/runs.js';
+import { connectExternalClient, deferred, FakeClock, FakeFactoryGateway, makeSession, type RunRead } from './fixture.js';
 
 const SESSION = '55555555-5555-4555-8555-555555555551';
 const SESSION_URL = `https://app.factory.ai/sessions/${SESSION}`;
@@ -15,6 +17,45 @@ const EXTERNAL_TOOLS = ['list_targets', 'start_run', 'get_run', 'find_sessions',
 const EXTERNAL_RESOURCES = ['factory://start', 'factory://pricing'];
 const EXTERNAL_PROMPTS = ['delegate', 'draft_feedback'];
 const SWARM_TOOLS = ['discover', 'send_message', 'search_sessions', 'read_session', 'board_read', 'board_inbox', 'board_post', 'board_follow', 'board_label'];
+
+/** Seeded rows are an hour old unless a test dates them, so nothing reads as "not started yet" by accident. */
+const HOUR_AGO = Date.now() - 3_600_000;
+const PR: RunArtifact = { id: 'pr', url: 'https://github.com/example/payments/pull/42', kind: 'pull_request', action: 'create' };
+const DOC: RunArtifact = { id: 'doc', url: 'https://example.com/notes', kind: 'document', action: 'view' };
+/** One prompt of each kind, with everything Factory gives a person to decide it. */
+const REQUESTS: SessionRequest[] = [
+  {
+    type: 'permission',
+    requestId: 'req-1',
+    actions: [
+      {
+        tool: 'Execute',
+        input: { command: 'git push --force origin main' },
+        details: { type: 'exec', fullCommand: 'git push --force origin main', command: 'git', impactLevel: 'high', riskLevelReason: 'Rewrites published history.' },
+      },
+    ],
+    options: [
+      { label: 'Allow once', value: 'proceed_once' },
+      { label: 'Deny', value: 'cancel' },
+    ],
+  },
+  {
+    type: 'ask-user',
+    requestId: 'req-2',
+    questions: [
+      {
+        index: 0,
+        topic: 'Database',
+        question: 'Which database?',
+        context: 'Production or scratch?',
+        options: ['prod', 'scratch'],
+        optionDescriptions: ['Live customer data.', 'Wiped nightly.'],
+        multiSelect: false,
+      },
+    ],
+  },
+];
+const HIDDEN: Array<Partial<RawMessage>> = [{ visibility: 'llm_only' }, { hiddenFromUserViews: true }, { isUserVisible: false }];
 
 type Line = Partial<RawMessage> & { id: string; role: string };
 
@@ -25,11 +66,25 @@ const droid = (text: string, extra: Partial<RawMessage> = {}): Line => ({
   content: [{ type: 'text', text }],
   ...extra,
 });
+const toolCall = (text?: string): Line => ({
+  id: `a_${randomUUID().slice(0, 8)}`,
+  role: 'assistant',
+  content: [...(text ? [{ type: 'text', text }] : []), { type: 'tool_use', id: 'tu-1', name: 'Execute', input: { command: 'npm test' } }],
+});
 
 /** One session whose transcript is `lines`, oldest first. */
 function seed(gw: FakeFactoryGateway, status: RawSession['status'], lines: Line[], session: Partial<RawSession> = {}): void {
   gw.addSession(makeSession({ sessionId: SESSION, title: 'Double charge fix', status, ...session }));
-  for (const line of lines) gw.addMessage(SESSION, { content: [{ type: 'text', text: `request ${line.id}` }], ...line });
+  lines.forEach((line, i) =>
+    gw.addMessage(SESSION, { content: [{ type: 'text', text: `request ${line.id}` }], createdAt: HOUR_AGO + i, ...line })
+  );
+}
+
+/** Every read of Factory the server makes from here on, in order. */
+function readsOf(gw: FakeFactoryGateway): RunRead[] {
+  const reads: RunRead[] = [];
+  gw.onRead = (read) => void reads.push(read);
+  return reads;
 }
 
 async function call(client: Client, name: string, args: Record<string, unknown> = {}) {
@@ -39,32 +94,11 @@ async function call(client: Client, name: string, args: Record<string, unknown> 
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-/** Pages newest first, as a transcript API may, and counts the pages it serves. */
-class NewestFirstGateway extends FakeFactoryGateway {
-  pages = 0;
-  override async getMessages(sessionId: string, params?: { limit?: number; cursor?: string }) {
-    this.pages += 1;
-    const all = [...(this.transcripts.get(sessionId) ?? [])].reverse();
-    const from = Number(params?.cursor ?? 0);
-    const to = from + (params?.limit ?? 50);
-    return { messages: all.slice(from, to), hasMore: to < all.length, ...(to < all.length && { nextCursor: String(to) }) };
-  }
-}
-
 /** A launch the test settles by hand, as Factory would after provisioning. */
 function stalledLaunch(gw: FakeFactoryGateway) {
   const { promise, resolve, reject } = deferred<{ sessionId: string; messageId: string }>();
   gw.launch = () => promise;
-  return {
-    accept: async () => {
-      resolve(gw.accept(gw.launched[0]!));
-      await flush();
-    },
-    fail: async (err: unknown) => {
-      reject(err);
-      await flush();
-    },
-  };
+  return { accept: () => resolve(gw.accept(gw.launched[0]!)), fail: reject };
 }
 
 describe('the --external server', () => {
@@ -117,7 +151,7 @@ describe('list_targets', () => {
     gw.environments.push(
       { id: 'env-web', name: 'Web', status: 'building', repositories: ['https://github.com/example/storefront'] },
       { id: 'env-payments', name: 'Payments', status: 'ready', isDefault: true, repositories: ['https://github.com/example/billing'] },
-      { id: 'env-empty', name: 'Scratch', status: 'ready', repositories: [] }
+      { id: 'env-empty', name: 'Scratch', status: 'unavailable', repositories: [] }
     );
     gw.computers.push(
       { id: 'c-laptop', name: 'factory-laptop', status: 'active', clonedRepoDirectories: ['/home/me/storefront'] },
@@ -130,13 +164,13 @@ describe('list_targets', () => {
     }
   }
 
-  it('lists environments, the default first, before computers, with where each runs code', async () => {
+  it('lists environments, the default first, each with its status and repositories, then computers with what Factory knows of them', async () => {
     expect(await targets()).toEqual({
       total: 5,
       targets: [
         { name: 'Payments', target: ENVIRONMENT, status: 'ready', repositories: ['https://github.com/example/billing'] },
         { name: 'Web', target: { kind: 'environment', environmentId: 'env-web' }, status: 'building', repositories: ['https://github.com/example/storefront'] },
-        { name: 'Scratch', target: { kind: 'environment', environmentId: 'env-empty' }, status: 'ready' },
+        { name: 'Scratch', target: { kind: 'environment', environmentId: 'env-empty' }, status: 'unavailable', repositories: [] },
         { name: 'factory-laptop', target: { kind: 'computer', computerId: 'c-laptop' }, status: 'active', repositories: ['/home/me/storefront'] },
         { name: 'mission-agent-1', target: { kind: 'computer', computerId: 'c-agent' } },
       ],
@@ -164,6 +198,17 @@ describe('list_targets', () => {
       expect(all.total).toBe(324);
       expect(all.targets.map((target) => target.name)).toEqual(['Payments', ...Array.from({ length: 19 }, (_, i) => `execution-${i}`)]);
       expect((await call(client, 'list_targets', { query: 'execution-32' })).data).toMatchObject({ total: 4 });
+    } finally {
+      await close();
+    }
+  });
+
+  it('tells the caller which statuses can start a run', async () => {
+    const { client, close } = await connectExternalClient();
+    try {
+      const { description } = (await client.listTools()).tools.find((tool) => tool.name === 'list_targets')!;
+      expect(description).toContain('`ready`');
+      expect(description).toContain('`active`');
     } finally {
       await close();
     }
@@ -199,12 +244,27 @@ describe('start_run', () => {
     }
   });
 
+  it('starts one launch per call, also when the same request is sent twice', async () => {
+    const { client, gw, close } = await connectExternalClient();
+    stalledLaunch(gw);
+    try {
+      const request = { target: ENVIRONMENT, prompt: 'Fix double charges.' };
+      const first = (await call(client, 'start_run', request)).data;
+      const second = (await call(client, 'start_run', request)).data;
+      expect(first.runId).not.toBe(second.runId);
+      expect(gw.launched).toEqual([request, request]);
+    } finally {
+      await close();
+    }
+  });
+
   it('once accepted, names the session and a handle any other process can read', async () => {
     const { client, gw, close } = await connectExternalClient();
     const launch = stalledLaunch(gw);
     try {
       const { runId } = (await call(client, 'start_run', { target: ENVIRONMENT, prompt: 'Fix double charges.' })).data;
-      await launch.accept();
+      launch.accept();
+      await flush();
       const [sessionId] = [...gw.sessions.keys()];
       const accepted = (await call(client, 'get_run', { runId })).data;
       expect(accepted).toEqual({
@@ -217,7 +277,7 @@ describe('start_run', () => {
       const elsewhere = await connectExternalClient({ gateway: gw });
       try {
         expect((await call(elsewhere.client, 'get_run', { runId: accepted.runId })).data).toEqual(accepted);
-        expect((await call(elsewhere.client, 'get_run', { runId })).data).toMatchObject({ runId, state: 'unknown' });
+        expect((await call(elsewhere.client, 'get_run', { runId })).data).toEqual({ runId, state: 'unknown', check: expect.any(String) });
       } finally {
         await elsewhere.close();
       }
@@ -250,12 +310,9 @@ describe('start_run', () => {
     const launch = stalledLaunch(gw);
     try {
       const { runId } = (await call(client, 'start_run', { target: ENVIRONMENT, prompt: 'Go.' })).data;
-      await launch.fail(new FactoryApiError('executeDroidTurn', 402, { detail: 'Out of credits.', code: 'insufficient_credits' }));
-      expect((await call(client, 'get_run', { runId })).data).toEqual({
-        runId,
-        state: 'failed',
-        reason: 'Factory API executeDroidTurn failed (402 insufficient_credits): Out of credits.',
-      });
+      launch.fail(new FactoryApiError('executeDroidTurn', 402, { detail: 'Out of credits.', code: 'insufficient_credits' }));
+      await flush();
+      expect((await call(client, 'get_run', { runId })).data).toEqual({ runId, state: 'failed', reason: expect.stringContaining('Out of credits.') });
     } finally {
       await close();
     }
@@ -265,15 +322,14 @@ describe('start_run', () => {
     ['the connection died', new TypeError('fetch failed')],
     ['Factory answered 504', new FactoryApiError('executeDroidTurn', 504, { detail: 'Gateway timeout.' })],
   ])('reports unknown when %s, and never sends the launch again', async (_case, failure) => {
-    const { client, gw, close } = await connectExternalClient();
+    const { client, gw, close } = await connectExternalClient({ clock: new FakeClock() });
     const launch = stalledLaunch(gw);
     try {
       const { runId } = (await call(client, 'start_run', { target: ENVIRONMENT, prompt: 'Go.' })).data;
-      await launch.fail(failure);
-      for (const waitSeconds of [0, 20]) {
-        const run = (await call(client, 'get_run', { runId, waitSeconds })).data;
-        expect(run).toMatchObject({ runId, state: 'unknown', check: expect.stringContaining('find_sessions') });
-        expect(run.check).toContain(failure.message);
+      launch.fail(failure);
+      await flush();
+      for (const waitSeconds of [0, MAX_WAIT_SECONDS]) {
+        expect((await call(client, 'get_run', { runId, waitSeconds })).data).toEqual({ runId, state: 'unknown', check: expect.any(String) });
       }
       expect(gw.launched).toHaveLength(1);
     } finally {
@@ -285,11 +341,7 @@ describe('start_run', () => {
     const { client, gw, close } = await connectExternalClient();
     try {
       const runId = randomUUID();
-      expect((await call(client, 'get_run', { runId })).data).toEqual({
-        runId,
-        state: 'unknown',
-        check: expect.stringContaining('find_sessions'),
-      });
+      expect((await call(client, 'get_run', { runId })).data).toEqual({ runId, state: 'unknown', check: expect.any(String) });
       expect(gw.launched).toHaveLength(0);
     } finally {
       await close();
@@ -312,75 +364,97 @@ describe('start_run', () => {
 });
 
 describe('get_run on an accepted request', () => {
-  const PR = { id: 'pr', url: 'https://github.com/example/payments/pull/42', kind: 'pull_request' };
-  const DOC = { id: 'doc', url: 'https://example.com/notes', kind: 'document' };
   const ref = { runId: `${SESSION}:m1`, sessionId: SESSION, sessionUrl: SESSION_URL };
   const none = { artifacts: [], artifactCount: 0 };
+  const unknown = { state: 'unknown', check: expect.stringContaining(SESSION_URL) };
 
   it.each<[string, RawSession['status'], Line[], Record<string, unknown>]>([
-    ['is running while the session works', 'running', [user('m1')], { state: 'running' }],
     [
-      'is running with the latest reply as progress',
-      'running',
-      [user('m1'), droid('Reproduced the double charge.'), { id: 't1', role: 'tool', content: [{ type: 'tool_result', content: 'ok' }] }],
-      { state: 'running', progress: 'Reproduced the double charge.' },
-    ],
-    [
-      "is running, not complete, on the idle left over from the previous turn",
+      'complete with the newest reply once the session is idle',
       'idle',
-      [user('m0'), droid('Answer to the previous request.'), user('m1')],
-      { state: 'running' },
-    ],
-    [
-      'is complete with the last reply after the accepted message once idle',
-      'idle',
-      [user('m0'), droid('Answer to the previous request.'), user('m1'), droid('Looking.'), droid('Fixed. Opened PR #42.')],
+      [user('m0'), droid('Answer to the previous request.'), user('m1'), droid('Looking.', { openaiPhase: 'commentary' }), droid('Fixed. Opened PR #42.', { openaiPhase: 'final_answer' })],
       { state: 'complete', answer: 'Fixed. Opened PR #42.', ...none },
     ],
     [
-      "is stopped, never complete with the next request's answer",
+      'complete with the newest reply of a model that labels no phase, which a progress note it ended on would be too',
       'idle',
-      [user('m1'), user('m2'), droid('Answer to m2.')],
-      { state: 'stopped', reason: 'A later request took over before Droid replied to this one.', ...none },
+      [user('m1'), droid('Checking the logs.')],
+      { state: 'complete', answer: 'Checking the logs.', ...none },
     ],
     [
-      'keeps its own reply when a later request followed',
+      'complete with its own answer when a later request has settled too',
       'idle',
       [user('m1'), droid('Answer to m1.'), user('m2'), droid('Answer to m2.')],
       { state: 'complete', answer: 'Answer to m1.', ...none },
     ],
     [
-      'keeps its own reply while a later request is still running',
-      'running',
-      [user('m1'), droid('Answer to m1.'), user('m2'), droid('Working on m2.')],
-      { state: 'complete', answer: 'Answer to m1.', ...none },
-    ],
-    [
-      'reads through tool results and reminders stored under the user role',
+      'complete across the user rows that start no turn: tool results, reminders, notices and hidden rows',
       'idle',
       [
-        user('m1'),
-        droid('Let me look.'),
+        user('m1', { visibility: 'both' }),
+        toolCall('Let me look.'),
         user('r1', { content: [{ type: 'tool_result', content: 'ok' }] }),
         user('r2', { visibility: 'llm_only' }),
         user('r3', { visibility: 'user_only' }),
+        user('r4', { systemNotice: true }),
+        user('r5', { hiddenFromUserViews: true }),
         droid('Done: three findings.'),
       ],
       { state: 'complete', answer: 'Done: three findings.', ...none },
     ],
     [
-      'is stopped when the reply ended early',
+      'failed with the reply when the newest reply is an error',
       'idle',
-      [user('m1'), droid('Halfway through the'), droid('', { endedEarly: true })],
-      { state: 'stopped', reason: 'Droid was stopped before it finished this reply.', progress: 'Halfway through the', ...none },
-    ],
-    [
-      'is failed with the reply when the reply is an error',
-      'idle',
-      [user('m1'), droid('The model is overloaded.', { isError: true })],
+      [user('m1'), droid('Looking.'), droid('The model is overloaded.', { isError: true })],
       { state: 'failed', reason: 'The model is overloaded.', ...none },
     ],
-  ])('%s', async (_rule, status, lines, expected) => {
+    [
+      'stopped when the newest reply ended early',
+      'idle',
+      [user('m1'), droid('Halfway through the'), droid('', { endedEarly: true })],
+      { state: 'stopped', reason: expect.any(String), progress: 'Halfway through the', ...none },
+    ],
+    [
+      'unknown while a later request runs, though its own reply reads as an answer',
+      'running',
+      [user('m1'), droid('Answer to m1.'), user('m2'), droid('Working on m2.')],
+      { ...unknown, progress: 'Answer to m1.' },
+    ],
+    [
+      'unknown when a later request followed a reply that was commentary',
+      'idle',
+      [user('m1'), droid('I am starting.', { openaiPhase: 'commentary' }), user('m2'), droid('Done.', { openaiPhase: 'final_answer' })],
+      { ...unknown, progress: 'I am starting.' },
+    ],
+    ['unknown, not stopped, when a later request followed before any reply', 'idle', [user('m1'), user('m2'), droid('Answer to m2.')], unknown],
+    ['running while the session works', 'running', [user('m1')], { state: 'running' }],
+    [
+      'running with the newest visible text as progress, past tool calls and hidden rows',
+      'running',
+      [user('m1'), droid('Reproduced the double charge.'), toolCall(), { id: 't1', role: 'tool', content: [{ type: 'tool_result', content: 'ok' }] }, droid('INTERNAL NOTE', HIDDEN[0])],
+      { state: 'running', progress: 'Reproduced the double charge.' },
+    ],
+    ['unknown when the session is idle and the newest reply is only a tool call', 'idle', [user('m1'), toolCall()], unknown],
+    ['unknown when the newest reply calls a tool after its text', 'idle', [user('m1'), toolCall('Running the tests.')], { ...unknown, progress: 'Running the tests.' }],
+    ['unknown when the newest reply is commentary', 'idle', [user('m1'), droid('I am starting.', { openaiPhase: 'commentary' })], { ...unknown, progress: 'I am starting.' }],
+    ['unknown when the newest reply is blank', 'idle', [user('m1'), droid('Halfway.'), droid('  ')], { ...unknown, progress: 'Halfway.' }],
+    ['unknown when the newest reply is still streaming', 'idle', [user('m1'), droid('Partial', { isStreaming: true })], { ...unknown, progress: 'Partial' }],
+    [
+      'unknown when a block of the newest reply is still streaming',
+      'idle',
+      [user('m1'), droid('', { content: [{ type: 'text', text: 'Partial', isStreaming: true }] })],
+      { ...unknown, progress: 'Partial' },
+    ],
+    ['unknown, showing none of it, when the only reply is for the model alone', 'idle', [user('m1'), droid('INTERNAL ANSWER', HIDDEN[0])], unknown],
+    [
+      "unknown when the newest reply is hidden from Factory's own views, though a visible one came before",
+      'idle',
+      [user('m1'), droid('Visible so far.'), droid('INTERNAL ANSWER', HIDDEN[1])],
+      { ...unknown, progress: 'Visible so far.' },
+    ],
+    ['unknown when the only reply is marked not visible to the user', 'idle', [user('m1'), droid('INTERNAL ANSWER', HIDDEN[2])], unknown],
+    ['unknown when the session has sat idle without any reply', 'idle', [user('m1')], unknown],
+  ])('is %s', async (_rule, status, lines, expected) => {
     const { client, gw, close } = await connectExternalClient({ clock: new FakeClock() });
     seed(gw, status, lines);
     try {
@@ -390,106 +464,206 @@ describe('get_run on an accepted request', () => {
     }
   });
 
-  it('is stopped once an idle session has gone a minute without replying', async () => {
-    const clock = new FakeClock();
-    const { client, gw, close } = await connectExternalClient({ clock });
-    seed(gw, 'idle', [user('m1', { createdAt: clock.now() })]);
+  it.each<[string, Line]>([
+    ['a reply', droid('I am starting.', { id: 'x' })],
+    ['a tool result', user('x', { content: [{ type: 'tool_result', content: 'ok' }] })],
+    ['a reminder only the model sees', user('x', { visibility: 'llm_only' })],
+    ['a note only the person sees', user('x', { visibility: 'user_only' })],
+    ['a system notice', user('x', { systemNotice: true })],
+    ["a row hidden from Factory's own views", user('x', { hiddenFromUserViews: true })],
+    ['a row marked not visible to the user', user('x', { isUserVisible: false })],
+    ['a user row without text', user('x', { content: [{ type: 'image' }] })],
+  ])('is unknown for a handle that names %s instead of a request', async (_kind, anchor) => {
+    const { client, gw, close } = await connectExternalClient();
+    seed(gw, 'idle', [user('m1'), anchor, droid('Done.')]);
     try {
-      clock.advance(59_999);
-      expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({ ...ref, state: 'running' });
-      clock.advance(1);
-      expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({
-        ...ref,
-        state: 'stopped',
-        reason: 'The session went idle without replying to this request.',
-        ...none,
-      });
+      const runId = `${SESSION}:x`;
+      expect((await call(client, 'get_run', { runId })).data).toEqual({ ...ref, runId, ...unknown });
     } finally {
       await close();
     }
   });
 
-  it('is running while the transcript does not hold the accepted message yet, and unknown once the session has sat a minute without it', async () => {
+  it('is running while an idle session has had under a minute to pick the request up, and unknown after that', async () => {
+    const clock = new FakeClock();
+    const { client, gw, close } = await connectExternalClient({ clock });
+    seed(gw, 'idle', [user('m0'), droid('Answer to the previous request.'), user('m1', { createdAt: clock.now() })]);
+    try {
+      clock.advance(59_999);
+      expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({ ...ref, state: 'running' });
+      clock.advance(1);
+      expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({ ...ref, ...unknown });
+    } finally {
+      await close();
+    }
+  });
+
+  it('is running while the transcript does not hold the accepted message yet, and unknown once an idle session has sat a minute without it', async () => {
     const clock = new FakeClock();
     const { client, gw, close } = await connectExternalClient({ clock });
     seed(gw, 'idle', [user('m0'), droid('Answer to the previous request.')], { updatedAt: clock.now() });
+    const get = async () => (await call(client, 'get_run', { runId: ref.runId })).data;
     try {
       clock.advance(59_999);
-      expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({ ...ref, state: 'running' });
+      expect(await get()).toEqual({ ...ref, state: 'running' });
       clock.advance(1);
-      expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({
-        ...ref,
-        state: 'unknown',
-        check: expect.stringContaining('read_session'),
-      });
+      expect(await get()).toEqual({ ...ref, ...unknown });
+      gw.sessions.get(SESSION)!.status = 'pending';
+      expect(await get()).toEqual({ ...ref, state: 'running' });
     } finally {
       await close();
     }
   });
 
-  it('reads an idle session from its transcript alone: its computer, which holds any pending prompt, may be gone', async () => {
-    const { client, gw, close } = await connectExternalClient();
-    seed(gw, 'idle', [user('m1'), droid('Done.')]);
-    gw.listSessionElicitations = async () => {
-      throw new FactoryApiError('listSessionElicitations', 503, { detail: 'Failed to connect to session daemon' });
+  /** `during` moves the session as the transcript read begins; `after` moves it once that read has been served. */
+  it.each<[string, (now: number) => Line[], 'during' | 'after', (gw: FakeFactoryGateway) => void, Record<string, unknown>]>([
+    [
+      'running, never complete with a progress note, when the session starts working as the transcript is read',
+      () => [user('m0'), droid('Answer to the previous request.'), user('m1')],
+      'during',
+      (gw) => gw.addMessage(SESSION, droid('In progress.') as RawMessage),
+      { state: 'running', progress: 'In progress.' },
+    ],
+    [
+      'running, never complete with a progress note, when a whole turn starts and ends around the transcript read',
+      () => [user('m0'), droid('Answer to the previous request.'), user('m1')],
+      'during',
+      (gw) => {
+        gw.addMessage(SESSION, droid('In progress.') as RawMessage);
+        // Factory moves `updatedAt` with every status write, so the session ends idle but changed.
+        const session = gw.sessions.get(SESSION)!;
+        session.status = 'idle';
+        session.updatedAt += 1;
+      },
+      { state: 'running', progress: 'In progress.' },
+    ],
+    [
+      'needs_input when the session goes back to work and asks after the transcript is read',
+      () => [user('m1'), droid('Which database should I use?')],
+      'after',
+      (gw) => void gw.elicitations.set(SESSION, REQUESTS),
+      { state: 'needs_input', requests: REQUESTS },
+    ],
+    [
+      'needs_input when a request not yet picked up is picked up and asks after the transcript is read',
+      (now) => [user('m1', { createdAt: now })],
+      'after',
+      (gw) => void gw.elicitations.set(SESSION, REQUESTS),
+      { state: 'needs_input', requests: REQUESTS },
+    ],
+  ])('is %s: a session that moves during the look is not settled', async (_rule, lines, when, move, expected) => {
+    const clock = new FakeClock();
+    const { client, gw, close } = await connectExternalClient({ clock });
+    seed(gw, 'idle', lines(clock.now()));
+    let served = false;
+    let moved = false;
+    gw.onRead = (read) => {
+      if (!moved && (when === 'during' ? read === 'getMessages' : served)) {
+        moved = true;
+        gw.sessions.get(SESSION)!.status = 'running';
+        move(gw);
+      }
+      served ||= read === 'getMessages';
     };
     try {
-      expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({ ...ref, state: 'complete', answer: 'Done.', ...none });
-      expect((await call(client, 'read_session', { sessionId: SESSION })).data).toMatchObject({
-        status: 'idle',
-        latestRunId: ref.runId,
-        requests: [],
-      });
+      expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({ ...ref, ...expected });
     } finally {
       await close();
     }
   });
 
-  it('needs input while a prompt is pending, though Droid has already said something', async () => {
+  it.each<[string, RawSession['status'], Line[], RunRead[]]>([
+    ['samples an idle session again after the transcript before calling its reply an answer', 'idle', [user('m1'), droid('Done.')], ['getRunSession', 'getMessages', 'getRunSession']],
+    ['samples an idle session again before calling a reply that is no answer unknown', 'idle', [user('m1'), toolCall()], ['getRunSession', 'getMessages', 'getRunSession']],
+    ['reads pending prompts of a working session, which it samples once', 'running', [user('m1'), droid('Looking.')], ['getRunSession', 'getMessages', 'listSessionElicitations']],
+    [
+      'reads no pending prompts for a request a later one has closed, whose computer may be gone',
+      'running',
+      [user('m1'), droid('Answer to m1.'), user('m2')],
+      ['getRunSession', 'getMessages'],
+    ],
+    [
+      'takes no second sample when a later request followed a reply that is no answer',
+      'idle',
+      [user('m1'), droid('I am starting.', { openaiPhase: 'commentary' }), user('m2'), droid('Done.')],
+      ['getRunSession', 'getMessages'],
+    ],
+    ['takes no second sample when the transcript does not hold the message', 'idle', [user('m0')], ['getRunSession', 'getMessages']],
+  ])('%s', async (_rule, status, lines, expected) => {
     const { client, gw, close } = await connectExternalClient();
-    seed(gw, 'running', [user('m1'), droid('I need a decision.')]);
-    const requests = [
-      {
-        type: 'ask-user' as const,
-        requestId: 'req-1',
-        questions: [{ index: 0, topic: 'Currency', question: 'Which currency?', options: ['JPY', 'USD'] }],
-      },
-    ];
-    gw.elicitations.set(SESSION, requests);
+    seed(gw, status, lines);
+    const reads = readsOf(gw);
     try {
-      expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({ ...ref, state: 'needs_input', requests });
+      await call(client, 'get_run', { runId: ref.runId });
+      expect(reads).toEqual(expected);
     } finally {
       await close();
     }
   });
 
-  it('is unknown, naming the session, while Factory cannot read the session back yet', async () => {
+  it.each<[string, RawSession['status'], RunRead, number]>([
+    ['the session', 'idle', 'getRunSession', 0],
+    ['the transcript', 'idle', 'getMessages', 0],
+    ['the session a second time', 'idle', 'getRunSession', 1],
+    ['the pending prompts', 'running', 'listSessionElicitations', 0],
+  ])('is unknown, naming the failure and the session, when Factory fails to return %s', async (_what, status, failing, after) => {
+    const { client, gw, close } = await connectExternalClient();
+    seed(gw, status, [user('m1'), droid('Done.')]);
+    let before = after;
+    gw.onRead = (read) => {
+      if (read === failing && before-- === 0) throw new FactoryApiError(read, 503, { detail: 'Failed to connect to session daemon' });
+    };
+    try {
+      const run = (await call(client, 'get_run', { runId: ref.runId })).data;
+      expect(run).toEqual({ ...ref, ...unknown });
+      expect(run.check).toContain('Failed to connect to session daemon');
+    } finally {
+      await close();
+    }
+  });
+
+  it('is unknown, naming the session, while Factory cannot read the session back with this key', async () => {
     const { client, close } = await connectExternalClient();
     try {
-      expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({
-        ...ref,
-        state: 'unknown',
-        check: expect.stringContaining(SESSION_URL),
-      });
+      expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({ ...ref, ...unknown });
     } finally {
       await close();
     }
   });
 
-  it('leads the result with PRs and reports credits only when the session does', async () => {
+  it('needs input while a prompt is pending, though Droid has already said something, and passes on all a person decides with', async () => {
     const { client, gw, close } = await connectExternalClient();
-    seed(gw, 'idle', [user('m1'), droid('Fixed.')], { artifacts: [DOC, PR], factoryCredits: 3.2 });
+    seed(gw, 'running', [user('m1'), droid('I need a decision.')]);
+    gw.elicitations.set(SESSION, REQUESTS);
+    try {
+      expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({ ...ref, state: 'needs_input', requests: REQUESTS });
+    } finally {
+      await close();
+    }
+  });
+
+  it('leads the outcome with pull requests, eight links at most, each with what was done to it, and reports credits only when Factory does', async () => {
+    const { client, gw, close } = await connectExternalClient();
+    seed(gw, 'idle', [user('m1'), droid('Fixed.')]);
+    const docs = Array.from({ length: 9 }, (_, i) => ({ ...DOC, id: `doc-${i}`, url: `https://example.com/notes/${i}` }));
+    gw.outcomes.set(SESSION, { artifacts: [...docs, PR], factoryCredits: 3.2 });
     try {
       expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({
         ...ref,
         state: 'complete',
         answer: 'Fixed.',
-        artifacts: [PR, DOC],
-        artifactCount: 2,
+        artifacts: [PR, ...docs.slice(0, 7)],
+        artifactCount: 10,
         factoryCredits: 3.2,
       });
-      delete gw.sessions.get(SESSION)!.factoryCredits;
-      expect((await call(client, 'get_run', { runId: ref.runId })).data).not.toHaveProperty('factoryCredits');
+      gw.outcomes.set(SESSION, { artifacts: [{ id: 'bare', url: 'https://example.com/bare', kind: 'link' }] });
+      expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({
+        ...ref,
+        state: 'complete',
+        answer: 'Fixed.',
+        artifacts: [{ id: 'bare', url: 'https://example.com/bare', kind: 'link' }],
+        artifactCount: 1,
+      });
     } finally {
       await close();
     }
@@ -502,31 +676,25 @@ describe('get_run on an accepted request', () => {
     droid('Finished the long turn.'),
   ];
 
-  it.each([
-    ['oldest first', () => new FakeFactoryGateway(), 250, 60, undefined],
-    ['newest first, stopping at the accepted message', () => new NewestFirstGateway(), 900, 130, 2],
-    ['newest first on one short page', () => new NewestFirstGateway(), 0, 3, 1],
-  ])('finds the answer of a long turn when Factory pages %s', async (_order, make, before, after, pages) => {
-    const gateway = make();
-    const { client, gw, close } = await connectExternalClient({ gateway });
-    seed(gw, 'idle', longTurn(before, after));
+  it('finds the answer of a long turn, reading back no further than the page that holds the request', async () => {
+    const { client, gw, close } = await connectExternalClient();
+    seed(gw, 'idle', longTurn(900, 130));
+    const reads = readsOf(gw);
     try {
       expect((await call(client, 'get_run', { runId: ref.runId })).data).toMatchObject({ state: 'complete', answer: 'Finished the long turn.' });
-      if (gateway instanceof NewestFirstGateway) expect(gateway.pages).toBe(pages);
+      expect(reads.filter((read) => read === 'getMessages')).toHaveLength(2);
     } finally {
       await close();
     }
   });
 
-  it('is unknown, not complete, when it cannot read as far as the latest message', async () => {
+  it('is unknown, not complete, when ten pages of a hundred do not reach back to the request', async () => {
     const { client, gw, close } = await connectExternalClient();
     seed(gw, 'idle', longTurn(10, 1_000));
+    const reads = readsOf(gw);
     try {
-      expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({
-        ...ref,
-        state: 'unknown',
-        check: expect.stringContaining('1000 messages'),
-      });
+      expect((await call(client, 'get_run', { runId: ref.runId })).data).toEqual({ ...ref, ...unknown });
+      expect(reads.filter((read) => read === 'getMessages')).toHaveLength(10);
     } finally {
       await close();
     }
@@ -535,7 +703,7 @@ describe('get_run on an accepted request', () => {
   it.each([['not-a-run'], [`${SESSION}:`]])('reports the malformed handle %j as unknown', async (runId) => {
     const { client, close } = await connectExternalClient();
     try {
-      expect((await call(client, 'get_run', { runId })).data).toMatchObject({ runId, state: 'unknown' });
+      expect((await call(client, 'get_run', { runId })).data).toEqual({ runId, state: 'unknown', check: expect.any(String) });
     } finally {
       await close();
     }
@@ -543,70 +711,35 @@ describe('get_run on an accepted request', () => {
 });
 
 describe('get_run waitSeconds', () => {
-  async function started(clock: FakeClock) {
-    const connection = await connectExternalClient({ clock });
-    const launch = stalledLaunch(connection.gw);
-    const { runId } = (await call(connection.client, 'start_run', { target: ENVIRONMENT, prompt: 'Fix double charges.' })).data;
-    return { ...connection, launch, runId };
-  }
-
-  const finish = (gw: FakeFactoryGateway) => {
-    const [sessionId] = [...gw.sessions.keys()];
-    gw.addMessage(sessionId!, droid('Fixed.') as RawMessage);
-    gw.sessions.get(sessionId!)!.status = 'idle';
-  };
-
-  it('waits through starting and running and returns as soon as the answer is there', async () => {
+  it('waits through starting and running and returns at the look that finds the answer', async () => {
     const clock = new FakeClock();
-    const { client, gw, launch, runId, close } = await started(clock);
-    const steps = [launch.accept, () => {}, () => finish(gw), () => expect.unreachable('slept after the answer')];
-    clock.onSleep = () => steps.shift()!();
+    const { client, gw, close } = await connectExternalClient({ clock });
+    const launch = stalledLaunch(gw);
+    const start = clock.now();
+    clock.after(7_000, launch.accept);
+    clock.after(12_000, () => {
+      const [sessionId] = [...gw.sessions.keys()];
+      gw.addMessage(sessionId!, droid('Fixed.') as RawMessage);
+      gw.sessions.get(sessionId!)!.status = 'idle';
+    });
     try {
-      const run = (await call(client, 'get_run', { runId, waitSeconds: 20 })).data;
-      expect(run).toMatchObject({ state: 'complete', answer: 'Fixed.' });
-      expect(clock.slept).toEqual([5_000, 5_000, 5_000]);
+      const { runId } = (await call(client, 'start_run', { target: ENVIRONMENT, prompt: 'Fix double charges.' })).data;
+      expect((await call(client, 'get_run', { runId, waitSeconds: MAX_WAIT_SECONDS })).data).toMatchObject({ state: 'complete', answer: 'Fixed.' });
+      expect(clock.now() - start).toBe(15_000);
     } finally {
       await close();
     }
   });
 
-  it.each([
-    [12, [5_000, 5_000, 2_000]],
-    [undefined, []],
-  ])('given waitSeconds %j on work that keeps running, sleeps %j and returns the current state', async (waitSeconds, slept) => {
+  it('refuses to wait longer than its limit, without waiting at all', async () => {
     const clock = new FakeClock();
-    const { client, launch, runId, close } = await started(clock);
-    await launch.accept();
+    const { client, gw, close } = await connectExternalClient({ clock });
+    stalledLaunch(gw);
+    const start = clock.now();
     try {
-      const run = (await call(client, 'get_run', { runId, ...(waitSeconds !== undefined && { waitSeconds }) })).data;
-      expect(run).toMatchObject({ state: 'running' });
-      expect(clock.slept).toEqual(slept);
-    } finally {
-      await close();
-    }
-  });
-
-  it('stops waiting when Droid asks a question', async () => {
-    const clock = new FakeClock();
-    const { client, gw, launch, runId, close } = await started(clock);
-    await launch.accept();
-    const requests = [{ type: 'permission' as const, requestId: 'req-1', actions: [{ tool: 'Execute', confirmationType: 'exec', input: { command: 'git push' } }], options: [{ label: 'Allow once', value: 'proceed_once' }] }];
-    clock.onSleep = () => void gw.elicitations.set([...gw.sessions.keys()][0]!, requests);
-    try {
-      expect((await call(client, 'get_run', { runId, waitSeconds: 20 })).data).toMatchObject({ state: 'needs_input', requests });
-      expect(clock.slept).toEqual([5_000]);
-    } finally {
-      await close();
-    }
-  });
-
-  it('refuses to wait longer than 20 seconds', async () => {
-    const waitSeconds = 21;
-    const clock = new FakeClock();
-    const { client, runId, close } = await started(clock);
-    try {
-      expect((await call(client, 'get_run', { runId, waitSeconds })).isError).toBe(true);
-      expect(clock.slept).toEqual([]);
+      const { runId } = (await call(client, 'start_run', { target: ENVIRONMENT, prompt: 'Fix double charges.' })).data;
+      expect((await call(client, 'get_run', { runId, waitSeconds: MAX_WAIT_SECONDS + 1 })).isError).toBe(true);
+      expect(clock.now()).toBe(start);
     } finally {
       await close();
     }
@@ -653,65 +786,146 @@ describe('find_sessions', () => {
 });
 
 describe('read_session', () => {
-  it('reads the newest page with status, pending requests, links and credits, and the handle of the latest request', async () => {
+  const texts = (page: Record<string, unknown>) => (page.messages as Array<{ text: string }>).map((message) => message.text);
+
+  it('reads the newest page as a person sees it, in one session read and one walk, with pending requests, links, credits and the handle of the newest request', async () => {
     const { client, gw, close } = await connectExternalClient();
-    const PR = { id: 'pr', url: 'https://github.com/example/payments/pull/42', kind: 'pull_request' };
-    seed(gw, 'running', [user('m1'), droid('Fixed.'), user('m2'), user('r1', { visibility: 'llm_only' }), droid('Running the tests.')], {
-      artifacts: [PR],
-      factoryCredits: 1.5,
-    });
-    const requests = [{ type: 'ask-user' as const, requestId: 'req-1', questions: [{ index: 0, topic: 'Currency', question: 'Which currency?', options: ['JPY'] }] }];
-    gw.elicitations.set(SESSION, requests);
+    seed(gw, 'running', [
+      user('m1'),
+      droid('Fixed.'),
+      user('m2'),
+      user('r1', HIDDEN[0]),
+      droid('INTERNAL NOTE', HIDDEN[1]),
+      droid('INTERNAL ANSWER', HIDDEN[2]),
+      droid('Running the tests.'),
+    ]);
+    gw.outcomes.set(SESSION, { artifacts: [DOC, PR], factoryCredits: 1.5 });
+    gw.elicitations.set(SESSION, REQUESTS);
+    const reads = readsOf(gw);
     try {
       const read = (await call(client, 'read_session', { sessionId: SESSION_URL })).data;
       expect(read).toEqual({
         status: 'running',
         latestRunId: `${SESSION}:m2`,
-        requests,
-        artifacts: [PR],
-        artifactCount: 1,
+        requests: REQUESTS,
+        artifacts: [PR, DOC],
+        artifactCount: 2,
         factoryCredits: 1.5,
         messages: [
-          expect.objectContaining({ id: 'm1', role: 'user', text: 'request m1' }),
+          { id: 'm1', index: expect.any(Number), role: 'user', createdAt: new Date(HOUR_AGO).toISOString(), text: 'request m1' },
           expect.objectContaining({ role: 'assistant', text: 'Fixed.' }),
-          expect.objectContaining({ id: 'm2', role: 'user' }),
-          expect.objectContaining({ id: 'r1', role: 'user' }),
+          expect.objectContaining({ id: 'm2', role: 'user', text: 'request m2' }),
           expect.objectContaining({ role: 'assistant', text: 'Running the tests.' }),
         ],
       });
-      expect((await call(client, 'get_run', { runId: read.latestRunId })).data).toMatchObject({ state: 'needs_input', requests });
+      expect(reads).toEqual(['getRunSession', 'getMessages', 'listSessionElicitations']);
+      expect((await call(client, 'get_run', { runId: read.latestRunId })).data).toMatchObject({ state: 'needs_input' });
     } finally {
       await close();
     }
   });
 
-  it('pages back with nextCursor, and omits what the session does not report', async () => {
-    const { client, gw, close } = await connectExternalClient({ gateway: new NewestFirstGateway() });
-    seed(gw, 'idle', Array.from({ length: 45 }, (_, i) => droid(`line ${i}`)));
-    const texts = (page: Record<string, unknown>) => (page.messages as Array<{ text: string }>).map((message) => message.text);
-    const lines = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `line ${from + i}`);
+  it('asks an idle session for no pending prompts, and omits what the session does not report', async () => {
+    const { client, gw, close } = await connectExternalClient();
+    seed(gw, 'idle', [user('m1'), droid('Done.')]);
+    const reads = readsOf(gw);
+    try {
+      expect((await call(client, 'read_session', { sessionId: SESSION })).data).toEqual({
+        status: 'idle',
+        latestRunId: `${SESSION}:m1`,
+        artifacts: [],
+        artifactCount: 0,
+        messages: [expect.objectContaining({ id: 'm1' }), expect.objectContaining({ text: 'Done.' })],
+      });
+      expect(reads).toEqual(['getRunSession', 'getMessages']);
+    } finally {
+      await close();
+    }
+  });
+
+  it('returns the rest with a note when the pending prompts cannot be read', async () => {
+    const { client, gw, close } = await connectExternalClient();
+    seed(gw, 'running', [user('m1'), droid('Working.')]);
+    gw.onRead = (read) => {
+      if (read === 'listSessionElicitations') throw new FactoryApiError(read, 503, { detail: 'Failed to connect to session daemon' });
+    };
+    try {
+      expect((await call(client, 'read_session', { sessionId: SESSION })).data).toEqual({
+        status: 'running',
+        latestRunId: `${SESSION}:m1`,
+        note: expect.any(String),
+        artifacts: [],
+        artifactCount: 0,
+        messages: [expect.objectContaining({ id: 'm1' }), expect.objectContaining({ text: 'Working.' })],
+      });
+    } finally {
+      await close();
+    }
+  });
+
+  it('pages back through older visible messages with nextCursor, and names the newest request and the pending prompts on the newest page only', async () => {
+    const { client, gw, close } = await connectExternalClient();
+    const line = (i: number): Line => (i === 7 ? user('p7') : droid(`line ${i}`, i === 10 || i === 30 ? HIDDEN[0] : {}));
+    const shown = (from: number, to: number) =>
+      Array.from({ length: to - from }, (_, i) => from + i).flatMap((i) => (i === 10 || i === 30 ? [] : [i === 7 ? 'request p7' : `line ${i}`]));
+    seed(gw, 'running', Array.from({ length: 45 }, (_, i) => line(i)));
+    gw.elicitations.set(SESSION, REQUESTS);
+    const reads = readsOf(gw);
     try {
       const newest = (await call(client, 'read_session', { sessionId: SESSION })).data;
-      expect(texts(newest)).toEqual(lines(25, 45));
-      expect(newest).toMatchObject({ status: 'idle', requests: [], artifacts: [] });
-      expect(newest).not.toHaveProperty('latestRunId');
-      expect(newest).not.toHaveProperty('factoryCredits');
+      expect(texts(newest)).toEqual(shown(25, 45));
+      expect(newest).toMatchObject({ latestRunId: `${SESSION}:p7`, requests: REQUESTS, nextCursor: expect.any(String) });
+      expect(reads.splice(0)).toEqual(['getRunSession', 'getMessages', 'getMessages', 'listSessionElicitations']);
+
       const older = (await call(client, 'read_session', { sessionId: SESSION, cursor: newest.nextCursor })).data;
-      expect(texts(older)).toEqual(lines(5, 25));
+      expect(texts(older)).toEqual(shown(5, 25));
+      expect(older).not.toHaveProperty('latestRunId');
+      expect(older).not.toHaveProperty('requests');
+      expect(reads.splice(0)).toEqual(['getRunSession', 'getMessages']);
+
       const oldest = (await call(client, 'read_session', { sessionId: SESSION, cursor: older.nextCursor })).data;
-      expect(texts(oldest)).toEqual(lines(0, 5));
+      expect(texts(oldest)).toEqual(shown(0, 5));
       expect(oldest).not.toHaveProperty('nextCursor');
     } finally {
       await close();
     }
   });
 
-  it('says so when the session cannot be read', async () => {
+  it('names no request when ten pages hold none', async () => {
+    const { client, gw, close } = await connectExternalClient();
+    seed(gw, 'idle', [user('m1'), ...Array.from({ length: 1_000 }, (_, i) => droid(`step ${i}`))]);
+    const reads = readsOf(gw);
+    try {
+      const read = (await call(client, 'read_session', { sessionId: SESSION })).data;
+      expect(texts(read)).toEqual(Array.from({ length: 20 }, (_, i) => `step ${980 + i}`));
+      expect(read).not.toHaveProperty('latestRunId');
+      expect(reads.filter((page) => page === 'getMessages')).toHaveLength(10);
+    } finally {
+      await close();
+    }
+  });
+
+  it('shows a request that arrives during the call in neither the messages nor latestRunId', async () => {
+    const { client, gw, close } = await connectExternalClient();
+    seed(gw, 'running', [user('q'), droid('Working.')]);
+    let served = false;
+    gw.onRead = (read) => {
+      if (served && !gw.transcripts.get(SESSION)!.some((message) => message.id === 'next')) gw.addMessage(SESSION, user('next', { content: [{ type: 'text', text: 'One more thing.' }] }) as RawMessage);
+      served ||= read === 'getMessages';
+    };
+    try {
+      const read = (await call(client, 'read_session', { sessionId: SESSION })).data;
+      expect(texts(read)).toEqual(['request q', 'Working.']);
+      expect(read.latestRunId).toBe(`${SESSION}:q`);
+    } finally {
+      await close();
+    }
+  });
+
+  it('answers with a tool error when the session cannot be read', async () => {
     const { client, close } = await connectExternalClient();
     try {
-      const missing = await call(client, 'read_session', { sessionId: SESSION });
-      expect(missing.isError).toBe(true);
-      expect(missing.content).toEqual([{ type: 'text', text: `Target session "${SESSION}" was not found or is inaccessible.` }]);
+      expect((await call(client, 'read_session', { sessionId: SESSION })).isError).toBe(true);
     } finally {
       await close();
     }
@@ -719,19 +933,17 @@ describe('read_session', () => {
 });
 
 describe('answer_request', () => {
-  const pending = (requestId: string) => ({ type: 'ask-user' as const, requestId, questions: [{ index: 0, topic: 'Currency', question: 'Which currency?', options: ['JPY'] }] });
-
   it.each([
-    [{ answers: [{ index: 0, question: 'Which currency?', answer: 'JPY' }] }, {}],
-    [{ cancelled: true }, {}],
-    [{ selectedOption: 'proceed_once' }, { selectedOption: 'proceed_once' }],
-  ])('relays %j and returns what Factory applied', async (response, applied) => {
+    [{ answers: [{ index: 0, question: 'Which database?', answer: 'scratch' }] }, 'req-2', {}],
+    [{ cancelled: true }, 'req-2', {}],
+    [{ selectedOption: 'proceed_once' }, 'req-1', { selectedOption: 'proceed_once' }],
+  ])('relays %j and returns what Factory applied', async (response, requestId, applied) => {
     const { client, gw, close } = await connectExternalClient();
     seed(gw, 'running', [user('m1')]);
-    gw.elicitations.set(SESSION, [pending('req-1')]);
+    gw.elicitations.set(SESSION, REQUESTS);
     try {
-      expect((await call(client, 'answer_request', { sessionId: SESSION, requestId: 'req-1', response })).data).toEqual({ requestId: 'req-1', ...applied });
-      expect(gw.answered).toEqual([{ sessionId: SESSION, requestId: 'req-1', response }]);
+      expect((await call(client, 'answer_request', { sessionId: SESSION, requestId, response })).data).toEqual({ requestId, ...applied });
+      expect(gw.answered).toEqual([{ sessionId: SESSION, requestId, response }]);
       expect(gw.launched).toHaveLength(0);
     } finally {
       await close();
@@ -753,15 +965,15 @@ describe('answer_request', () => {
   });
 
   it.each([
-    [{ answers: [{ index: 0, question: 'Which currency?', answer: 'JPY' }], selectedOption: 'proceed_once' }],
+    [{ answers: [{ index: 0, question: 'Which database?', answer: 'scratch' }], selectedOption: 'proceed_once' }],
     [{ cancelled: false }],
     [{}],
   ])('refuses the response %j without calling Factory', async (response) => {
     const { client, gw, close } = await connectExternalClient();
     seed(gw, 'running', [user('m1')]);
-    gw.elicitations.set(SESSION, [pending('req-1')]);
+    gw.elicitations.set(SESSION, REQUESTS);
     try {
-      expect((await call(client, 'answer_request', { sessionId: SESSION, requestId: 'req-1', response })).isError).toBe(true);
+      expect((await call(client, 'answer_request', { sessionId: SESSION, requestId: 'req-2', response })).isError).toBe(true);
       expect(gw.answered).toHaveLength(0);
     } finally {
       await close();

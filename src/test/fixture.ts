@@ -20,6 +20,9 @@ import {
   type RawMessage,
   type RawSearchSessionResult,
   type RawSession,
+  type RunArtifact,
+  type RunGateway,
+  type RunSession,
 } from '../core/gateway.js';
 import type { RequestResponse, SessionRequest } from '../core/types.js';
 import { createExternalMcpServer } from '../mcp/external.js';
@@ -122,7 +125,10 @@ interface StoredDoc extends ContextDoc {
   spaceId: string;
 }
 
-export class FakeFactoryGateway implements FactoryGateway {
+/** The reads of Factory that following a session takes, as `onRead` names them. */
+export type RunRead = 'getRunSession' | 'getMessages' | 'listSessionElicitations';
+
+export class FakeFactoryGateway implements FactoryGateway, RunGateway {
   readonly sessions = new Map<string, RawSession>();
   readonly children = new Map<string, RawChildSession[]>();
   readonly homeWorkstreams = new Map<string, RawHomeWorkstream>();
@@ -132,12 +138,21 @@ export class FakeFactoryGateway implements FactoryGateway {
   readonly environments: RawEnvironment[] = [];
   readonly computers: RawComputer[] = [];
   readonly elicitations = new Map<string, SessionRequest[]>();
+  /** What `getRunSession` adds to a stored session: the credits Factory reports and the links it touched. */
+  readonly outcomes = new Map<string, { factoryCredits?: number; artifacts?: RunArtifact[] }>();
   readonly launched: ExecuteDroidTurnParams[] = [];
   readonly answered: Array<{ sessionId: string; requestId: string; response: RequestResponse }> = [];
   readonly interrupted: string[] = [];
   /** Factory's verdict on a launch. Replace it to refuse, stall or drop one. */
   launch: (params: ExecuteDroidTurnParams) => Promise<{ sessionId: string; messageId: string }> =
     async (params) => this.accept(params);
+  /**
+   * Pages messages as Factory does: newest first, continued from the id of the last row returned.
+   * Off by default, so the swarm suites keep the oldest-first offset paging they were written against.
+   */
+  newestFirst = false;
+  /** Runs before each of those reads is answered: a test counts, delays or fails reads here, or moves the session between two of them. */
+  onRead: (read: RunRead) => void | Promise<void> = () => {};
   readonly spaces = new Map<string, ContextSpaceInfo>();
   readonly docs = new Map<string, StoredDoc>();
   private versionCounter = 1;
@@ -277,9 +292,19 @@ export class FakeFactoryGateway implements FactoryGateway {
 
   async getMessages(
     sessionId: string,
-    params?: { limit?: number; cursor?: string; role?: 'user' | 'assistant' | 'tool' }
+    params?: { limit?: number; cursor?: string; role?: 'user' | 'assistant' | 'tool'; signal?: AbortSignal }
   ): Promise<{ messages: RawMessage[]; nextCursor?: string; hasMore: boolean }> {
+    await this.reading('getMessages', params?.signal);
     let list = [...(this.transcripts.get(sessionId) ?? [])];
+    if (this.newestFirst) {
+      list.reverse();
+      const after = params?.cursor === undefined ? -1 : list.findIndex((m) => m.id === params.cursor);
+      if (params?.cursor !== undefined && after < 0) return { messages: [], hasMore: false };
+      const rest = list.slice(after + 1).filter((m) => !params?.role || m.role === params.role);
+      const messages = rest.slice(0, params?.limit ?? 20);
+      const hasMore = messages.length < rest.length;
+      return { messages, ...(hasMore && { nextCursor: messages.at(-1)!.id }), hasMore };
+    }
     if (params?.role) {
       list = list.filter((m) => m.role === params.role);
     }
@@ -371,6 +396,29 @@ export class FakeFactoryGateway implements FactoryGateway {
     return { sessionId, messageId };
   }
 
+  /** Runs `onRead`, and gives up the moment the caller's deadline passes, as a request Factory is still answering does. */
+  private reading(read: RunRead, signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      signal?.throwIfAborted();
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      Promise.resolve(this.onRead(read)).then(resolve, reject);
+    });
+  }
+
+  async getRunSession(sessionId: string, signal?: AbortSignal): Promise<RunSession | null> {
+    await this.reading('getRunSession', signal);
+    const session = this.sessions.get(sessionId);
+    if (!session) return null;
+    const { factoryCredits, artifacts } = this.outcomes.get(sessionId) ?? {};
+    return {
+      sessionId,
+      status: session.status,
+      updatedAt: session.updatedAt,
+      ...(factoryCredits !== undefined && { factoryCredits }),
+      artifacts: artifacts ?? session.artifacts ?? [],
+    };
+  }
+
   async listEnvironments(): Promise<RawEnvironment[]> {
     return [...this.environments];
   }
@@ -390,7 +438,8 @@ export class FakeFactoryGateway implements FactoryGateway {
     return session;
   }
 
-  async listSessionElicitations(sessionId: string): Promise<SessionRequest[]> {
+  async listSessionElicitations(sessionId: string, signal?: AbortSignal): Promise<SessionRequest[]> {
+    await this.reading('listSessionElicitations', signal);
     this.requireSession('listSessionElicitations', sessionId);
     return [...(this.elicitations.get(sessionId) ?? [])];
   }
@@ -556,9 +605,10 @@ export async function connectTestClient() {
   return { ...(await connectInMemory(runtime.server, 'test-droid')), gw, boardStore: runtime.boardStore };
 }
 
-/** The `--external` server over an empty fake gateway, with an MCP client connected to it in memory. */
+/** The `--external` server over a fake gateway that pages as Factory does, with an MCP client connected to it in memory. */
 export async function connectExternalClient(options: { gateway?: FakeFactoryGateway; clock?: Clock } = {}) {
   const gw = options.gateway ?? new FakeFactoryGateway();
+  gw.newestFirst = true;
   const { server } = createExternalMcpServer({
     config: { apiKey: 'fk-test' },
     gateway: gw,
@@ -567,22 +617,57 @@ export async function connectExternalClient(options: { gateway?: FakeFactoryGate
   return { ...(await connectInMemory(server, 'test-host')), gw };
 }
 
-/** A clock tests move by hand: `sleep` advances it at once, then runs `onSleep` so a test can change the world mid-wait. */
+const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/**
+ * Virtual time. Only a `sleep` moves it: the clock steps to the earliest wake time once everything running
+ * has gone as far as it can without it, so a slow read, the poll beside it and the deadline over both land
+ * in the order real time would give them. What `after` and `deadline` schedule happens on the way there,
+ * before a sleeper due at the same moment, and never moves the clock itself.
+ */
 export class FakeClock implements Clock {
   private ms = Date.now();
-  readonly slept: number[] = [];
-  onSleep: () => void | Promise<void> = () => {};
+  private readonly timers: Array<{ at: number; run: () => void; sleeper: boolean }> = [];
+  private turning = false;
 
   now = (): number => this.ms;
 
-  sleep = async (ms: number): Promise<void> => {
-    this.slept.push(ms);
-    this.ms += ms;
-    await this.onSleep();
+  sleep = (ms: number): Promise<void> =>
+    new Promise((wake) => {
+      this.timers.push({ at: this.ms + ms, run: wake, sleeper: true });
+      void this.turn();
+    });
+
+  deadline = (ms: number): AbortSignal => {
+    const expiry = new AbortController();
+    this.after(ms, () => expiry.abort(new DOMException('The deadline passed.', 'TimeoutError')));
+    return expiry.signal;
   };
 
+  /** Changes the world once `ms` more have passed. */
+  after(ms: number, change: () => void): void {
+    this.timers.push({ at: this.ms + ms, run: change, sleeper: false });
+  }
+
+  /** Lets `ms` pass with nobody asleep. */
   advance(ms: number): void {
     this.ms += ms;
+  }
+
+  private async turn(): Promise<void> {
+    if (this.turning) return;
+    this.turning = true;
+    for (;;) {
+      await settled();
+      if (!this.timers.some((timer) => timer.sleeper)) break;
+      const next = this.timers.reduce((first, timer) =>
+        timer.at < first.at || (timer.at === first.at && first.sleeper && !timer.sleeper) ? timer : first
+      );
+      this.timers.splice(this.timers.indexOf(next), 1);
+      this.ms = Math.max(this.ms, next.at);
+      next.run();
+    }
+    this.turning = false;
   }
 }
 

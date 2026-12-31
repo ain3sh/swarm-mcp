@@ -1,6 +1,10 @@
+import { defaultTreeAdapter, parse, type DefaultTreeAdapterTypes } from 'parse5';
+
 const DOCS = 'https://docs.factory.com';
 const INDEX_URL = `${DOCS}/llms.txt`;
 const TIMEOUT_MS = 8_000;
+// About twice the largest published page (api-reference/automations-ci.md, 776 KiB).
+const MAX_BYTES = 1.5 * 1024 * 1024;
 const CANDIDATES = 5;
 const EXCERPT_CHARS = 500;
 
@@ -81,33 +85,61 @@ export class PublishedDocs {
   private async index(): Promise<IndexEntry[]> {
     const entries = [PRICES];
     for (const [, title, url, description] of (await this.text(INDEX_URL)).matchAll(INDEX_LINE)) {
-      entries.push({ title: title!, url: url!, description: description! });
+      if (url!.startsWith(`${DOCS}/`)) entries.push({ title: title!, url: url!, description: description! });
     }
     return entries;
   }
 
   private async text(url: string): Promise<string> {
-    let res: Response;
-    let body: string;
     try {
-      res = await this.fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
-      body = await res.text();
+      return await this.readable(url);
     } catch (err) {
-      const reason =
-        err instanceof Error && err.name === 'TimeoutError'
-          ? `did not answer within ${TIMEOUT_MS / 1000} s`
-          : `could not be reached (${err instanceof Error ? err.message : String(err)})`;
-      throw new Error(unreadable(url, reason), { cause: err });
+      throw new Error(
+        `Factory's published docs could not be read: ${url} ${reason(err)}. Nothing is cached, so retry later or open ${url} directly.`,
+        { cause: err }
+      );
     }
-    if (!res.ok) throw new Error(unreadable(url, `answered HTTP ${res.status}`));
+  }
+
+  private async readable(url: string): Promise<string> {
+    const res = await this.fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!res.ok) {
+      await res.body?.cancel();
+      const location = res.headers.get('location');
+      throw new Refusal(
+        location
+          ? `redirected to ${new URL(location, url).href}, and redirects are not followed`
+          : `answered HTTP ${res.status}`
+      );
+    }
+    const body = await boundedText(res);
     const type = res.headers.get('content-type') ?? '';
-    if (type.includes('text/html')) return htmlText(url, body);
-    return type.includes('text/markdown') ? mdxText(body) : body;
+    const text = type.includes('text/html') ? htmlText(body) : type.includes('text/markdown') ? mdxText(body) : body;
+    if (!/[\p{L}\p{N}]/u.test(text)) throw new Refusal('has no readable text');
+    if (url === PRICES.url && !/\$\d/.test(text)) throw new Refusal('shows no prices');
+    return text;
   }
 }
 
-function unreadable(url: string, reason: string): string {
-  return `Factory's published docs could not be read: ${url} ${reason}. Nothing is cached, so retry later or open ${url} directly.`;
+/** A page that answered, but with nothing this reader can pass on. */
+class Refusal extends Error {}
+
+function reason(err: unknown): string {
+  if (err instanceof Refusal) return err.message;
+  if (err instanceof Error && err.name === 'TimeoutError') return `did not answer within ${TIMEOUT_MS / 1000} s`;
+  return `could not be reached (${err instanceof Error ? err.message : String(err)})`;
+}
+
+async function boundedText(res: Response): Promise<string> {
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = '';
+  for await (const chunk of res.body ?? []) {
+    bytes += chunk.byteLength;
+    if (bytes > MAX_BYTES) throw new Refusal(`is larger than ${MAX_BYTES / 1024 / 1024} MiB`);
+    text += decoder.decode(chunk, { stream: true });
+  }
+  return text + decoder.decode();
 }
 
 const INDEX_LINE = /^- \[([^\]]+)\]\((https:\/\/\S+?\.md)\): (.+)$/gm;
@@ -192,31 +224,45 @@ function componentLabel(attrs: string): string {
   return [label, href && `(${href})`].filter(Boolean).join(' ');
 }
 
-// React's server renderer escapes only these characters; other characters arrive literally.
-const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"' };
+const UNRENDERED = new Set(['script', 'style', 'template', 'noscript', 'svg']);
+const BLOCKS = new Set(['p', 'div', 'li', 'ul', 'ol', 'tr', 'td', 'th', 'table', 'section', 'article', 'header', 'footer', 'nav', 'br', 'dt', 'dd', 'a', 'button']);
 
-/** The readable text of a page's `<main>`: one paragraph per heading section, one line per block. */
-function htmlText(url: string, html: string): string {
-  const main = /<main\b[^>]*>([\s\S]*)<\/main\s*>/i.exec(html)?.[1];
-  if (main === undefined) throw new Error(unreadable(url, 'has no <main> content'));
-  return main
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<(script|style|template|svg|noscript)\b[\s\S]*?<\/\1\s*>/gi, '')
-    .split(/(?=<h[1-6]\b)/i)
-    .map((section) =>
-      section
-        .replace(/<\/?(?:h[1-6]|p|div|li|ul|ol|tr|td|th|table|section|article|header|footer|nav|br|dt|dd|a|button)\b[^>]*>/gi, '\n')
-        .replace(/<[^>]*>/g, '')
-        .replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot);/gi, (_, name: string) =>
-          name.startsWith('#')
-            ? String.fromCodePoint(/^#x/i.test(name) ? parseInt(name.slice(2), 16) : Number(name.slice(1)))
-            : ENTITIES[name.toLowerCase()]!
-        )
-        .split('\n')
-        .map((line) => line.replace(/\s+/g, ' ').trim())
-        .filter((line) => /[\p{L}\p{N}]/u.test(line))
-        .join('\n')
-    )
-    .filter(Boolean)
-    .join('\n\n');
+/** The text a reader sees in a page's `<main>`: one paragraph per heading section, one line per block. */
+function htmlText(html: string): string {
+  const main = findElement(parse(html), 'main');
+  if (!main) throw new Refusal('has no <main> content');
+  const sections: string[][] = [[]];
+  let line = '';
+  const endLine = () => {
+    const text = line.replace(/\s+/g, ' ').trim();
+    if (/[\p{L}\p{N}]/u.test(text)) sections.at(-1)!.push(text);
+    line = '';
+  };
+  const visit = (node: DefaultTreeAdapterTypes.ChildNode): void => {
+    if (defaultTreeAdapter.isTextNode(node)) {
+      line += node.value;
+      return;
+    }
+    // `hidden` is never rendered; `aria-hidden` is, and the live page keeps the Plus and Max prices in aria-hidden tab panels.
+    if (!defaultTreeAdapter.isElementNode(node) || UNRENDERED.has(node.tagName) || node.attrs.some((a) => a.name === 'hidden')) return;
+    const heading = /^h[1-6]$/.test(node.tagName);
+    const breaks = heading || BLOCKS.has(node.tagName);
+    if (breaks) endLine();
+    if (heading) sections.push([]);
+    node.childNodes.forEach(visit);
+    if (breaks) endLine();
+  };
+  main.childNodes.forEach(visit);
+  endLine();
+  return sections.map((lines) => lines.join('\n')).filter(Boolean).join('\n\n');
+}
+
+function findElement(node: DefaultTreeAdapterTypes.ParentNode, tagName: string): DefaultTreeAdapterTypes.Element | undefined {
+  for (const child of node.childNodes) {
+    if (!defaultTreeAdapter.isElementNode(child)) continue;
+    if (child.tagName === tagName) return child;
+    const found = findElement(child, tagName);
+    if (found) return found;
+  }
+  return undefined;
 }

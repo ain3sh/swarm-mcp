@@ -1,40 +1,58 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { FactoryApiError, type FactoryGateway, type RawMessage, type RawSession } from '../core/gateway.js';
+import {
+  FactoryApiError,
+  type RawMessage,
+  type RunArtifact,
+  type RunGateway,
+  type RunSession,
+} from '../core/gateway.js';
 import {
   rankArtifacts,
   sessionUrl,
   UUID_RE,
   type RunTarget,
-  type SessionArtifact,
   type SessionRequest,
   type SessionStatus,
 } from '../core/types.js';
-import { detectPageOrder, sortChronological } from '../sessions/transcript.js';
+import { collectPages, sortChronological } from '../sessions/transcript.js';
+import { isFinalAnswer, isPrompt, isVisible, textOf } from './conversation.js';
 
 export interface Clock {
   now(): number;
   sleep(ms: number): Promise<void>;
+  /** A signal that aborts once `ms` have passed, for work that must not outlive a wait. */
+  deadline(ms: number): AbortSignal;
 }
 
-export const systemClock: Clock = { now: Date.now, sleep: (ms) => sleep(ms) };
+export const systemClock: Clock = {
+  now: Date.now,
+  sleep: (ms) => sleep(ms),
+  deadline: (ms) => AbortSignal.timeout(ms),
+};
 
 /** Longest one `get` keeps its caller waiting: a call is never held open for the job. */
 export const MAX_WAIT_SECONDS = 20;
-/** Factory's own polling example looks every five seconds; each look costs two or three requests. */
+/** Factory's own polling example looks every five seconds; each look costs two to four requests. */
 const POLL_MS = 5_000;
+/** Kept at the end of a wait for its last look: a pause that leaves no time to look again only delays the answer. */
+const LAST_LOOK_MS = 2_000;
 /**
- * How long after acceptance an idle session with no reply still counts as running: the first `idle`
- * can be the previous turn's, and the transcript shows the accepted message and its reply seconds later.
+ * How long after acceptance "nothing yet" still means "not started": the first `idle` can be the
+ * previous turn's, and the transcript shows the accepted message seconds later. Nothing else is
+ * inferred from time.
  */
 const ACCEPTANCE_GRACE_MS = 60_000;
+/** How long this process remembers a launch after Factory answered it, or failed to. */
+export const SETTLED_LAUNCH_TTL_MS = 60 * 60_000;
 const PAGE_SIZE = 100;
 const MAX_PAGES = 10;
+const READ_PAGE_SIZE = 20;
 const MAX_ARTIFACTS = 8;
 
 type SessionRef = { sessionId: string; sessionUrl: string };
-type SessionOutcome = { artifacts: SessionArtifact[]; artifactCount: number; factoryCredits?: number };
+type SessionOutcome = { artifacts: RunArtifact[]; artifactCount: number; factoryCredits?: number };
 
 export type Run = { runId: string } & (
   | { state: 'starting' }
@@ -45,7 +63,7 @@ export type Run = { runId: string } & (
   | { state: 'failed'; reason: string }
   | ({ state: 'failed'; reason: string } & SessionRef & SessionOutcome)
   | { state: 'unknown'; check: string }
-  | ({ state: 'unknown'; check: string } & SessionRef)
+  | ({ state: 'unknown'; check: string; progress?: string } & SessionRef)
 );
 
 export const RUN_STATES = [
@@ -58,19 +76,29 @@ export const RUN_STATES = [
   'unknown',
 ] as const satisfies readonly Run['state'][];
 
-export type SessionState = SessionOutcome & {
+/** One page of a session as a person would see it, with what the session is doing and has produced. */
+export type SessionView = SessionOutcome & {
   status: SessionStatus;
-  /** Handle of the newest request in the session, for `get`. */
+  /** Visible messages of the page, oldest first. */
+  messages: RawMessage[];
+  /** Continues toward older messages. */
+  nextCursor?: string;
+  /** Handle of the newest request among the rows read, for `get`. Newest page only. */
   latestRunId?: string;
-  requests: SessionRequest[];
+  /** Prompts the session is blocked on. Newest page only, and only while the session is not idle. */
+  requests?: SessionRequest[];
+  /** Why `requests` is missing when it could not be read. */
+  note?: string;
 };
 
 /** What this process knows of a launch it sent. Only `starting` ever changes, once, when Factory answers or the request dies. */
 type Launch =
   | { outcome: 'starting' }
-  | { outcome: 'accepted'; sessionId: string; messageId: string }
-  | { outcome: 'rejected'; reason: string }
-  | { outcome: 'unclear'; reason: string };
+  | ({ settledAt: number } & (
+      | { outcome: 'accepted'; sessionId: string; messageId: string }
+      | { outcome: 'rejected'; reason: string }
+      | { outcome: 'unclear'; reason: string }
+    ));
 
 /** The handle any process can read: the session and the user message Factory accepted into it. */
 function formatRunId(sessionId: string, messageId: string): string {
@@ -85,51 +113,8 @@ function parseRunId(runId: string): { sessionId: string; messageId: string } | u
     : undefined;
 }
 
-/**
- * A request the model answers. The user role also stores tool results, reminders only the model
- * sees (`llm_only`) and notices only the person sees (`user_only`); none of those starts a turn.
- */
-function isPrompt(message: RawMessage): boolean {
-  return (
-    message.role === 'user' &&
-    (message.visibility === undefined || message.visibility === 'both') &&
-    message.content.some((block) => block.type === 'text')
-  );
-}
-
-/**
- * The session's messages from the newest one `isStart` accepts through the latest, oldest first.
- * Empty when the whole transcript holds no such message; undefined when the pages read stop short of deciding.
- */
-async function readTail(
-  gateway: FactoryGateway,
-  sessionId: string,
-  isStart: (message: RawMessage) => boolean
-): Promise<RawMessage[] | undefined> {
-  const seen: RawMessage[] = [];
-  let cursor: string | undefined;
-  for (let page = 0; page < MAX_PAGES; page++) {
-    const res = await gateway.getMessages(sessionId, { limit: PAGE_SIZE, ...(cursor && { cursor }) });
-    seen.push(...res.messages);
-    cursor = res.nextCursor;
-    // Factory does not say which way it pages. Newest first, everything after a start is already here.
-    if (!res.hasMore || !cursor || (detectPageOrder(seen) === 'desc' && seen.some(isStart))) {
-      const ordered = sortChronological(seen);
-      const start = ordered.findLastIndex(isStart);
-      return start < 0 ? [] : ordered.slice(start);
-    }
-  }
-  return undefined;
-}
-
-function textOf(message: RawMessage): string {
-  return message.content
-    .flatMap((block) => (block.type === 'text' && block.text?.trim() ? [block.text.trim()] : []))
-    .join('\n');
-}
-
-function outcomeOf(session: RawSession): SessionOutcome {
-  const ranked = rankArtifacts(session.artifacts ?? []);
+function outcomeOf(session: RunSession): SessionOutcome {
+  const ranked = rankArtifacts(session.artifacts);
   return {
     artifacts: ranked.slice(0, MAX_ARTIFACTS),
     artifactCount: ranked.length,
@@ -137,71 +122,122 @@ function outcomeOf(session: RawSession): SessionOutcome {
   };
 }
 
+function reasonOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 export class RunService {
   private readonly launches = new Map<string, Launch>();
 
   constructor(
-    private readonly gateway: FactoryGateway,
+    private readonly gateway: RunGateway,
     private readonly clock: Clock
   ) {}
 
   /** Sends one launch and returns its handle without waiting for Factory, which answers only after provisioning. */
   start(target: RunTarget, prompt: string): { runId: string } {
+    this.forgetSettled();
     const runId = randomUUID();
     this.launches.set(runId, { outcome: 'starting' });
+    const settle = (launch: { outcome: 'accepted'; sessionId: string; messageId: string } | { outcome: 'rejected' | 'unclear'; reason: string }) =>
+      this.launches.set(runId, { ...launch, settledAt: this.clock.now() });
     void this.gateway.executeDroidTurn({ target, prompt }).then(
-      ({ sessionId, messageId }) => this.launches.set(runId, { outcome: 'accepted', sessionId, messageId }),
+      ({ sessionId, messageId }) => settle({ outcome: 'accepted', sessionId, messageId }),
+      // A 5xx or a dead connection says nothing about whether the launch started.
       (err: unknown) =>
-        this.launches.set(
-          runId,
-          // A 5xx or a dead connection says nothing about whether the launch started.
-          err instanceof FactoryApiError && err.status < 500
-            ? { outcome: 'rejected', reason: err.message }
-            : { outcome: 'unclear', reason: err instanceof Error ? err.message : String(err) }
-        )
+        settle({
+          outcome: err instanceof FactoryApiError && err.status < 500 ? 'rejected' : 'unclear',
+          reason: reasonOf(err),
+        })
     );
     return { runId };
   }
 
-  /** The run's state now, or once it stops being `starting` or `running`, whichever comes first within `waitSeconds`. */
+  /**
+   * The run's state now, or once it stops being `starting` or `running`, whichever comes first
+   * within `waitSeconds`. The first look always completes; no later look starts at the deadline or
+   * outlives it.
+   */
   async get(runId: string, waitSeconds = 0): Promise<Run> {
     const deadline = this.clock.now() + waitSeconds * 1000;
-    for (;;) {
-      const run = await this.snapshot(runId);
+    let run = await this.look(runId);
+    while (run.state === 'starting' || run.state === 'running') {
+      const pause = Math.min(POLL_MS, deadline - this.clock.now() - LAST_LOOK_MS);
+      if (pause <= 0) break;
+      await this.clock.sleep(pause);
       const remaining = deadline - this.clock.now();
-      if ((run.state !== 'starting' && run.state !== 'running') || remaining <= 0) return run;
-      await this.clock.sleep(Math.min(POLL_MS, remaining));
+      if (remaining <= 0) break;
+      const expiry = this.clock.deadline(remaining);
+      const next = await this.look(runId, expiry);
+      // A look the deadline cut short reports the cut, not the run: the last whole look stands.
+      if (expiry.aborted) break;
+      run = next;
     }
+    return run;
   }
 
-  async session(sessionId: string): Promise<SessionState> {
-    const session = await this.gateway.getSession(sessionId);
+  /** One page of the session's visible conversation, with the newest request's handle read from the same rows. */
+  async read(sessionId: string, cursor?: string): Promise<SessionView> {
+    const session = await this.gateway.getRunSession(sessionId);
     if (!session) throw new Error(`Session "${sessionId}" was not found or is inaccessible.`);
-    const [requests, tail] = await Promise.all([this.pending(session), readTail(this.gateway, sessionId, isPrompt)]);
-    const [prompt] = tail ?? [];
-    return {
+    const page = await collectPages(this.gateway, sessionId, {
+      limit: READ_PAGE_SIZE,
+      ...(cursor && { cursor }),
+      maxPages: 1,
+    });
+    const rows = sortChronological(page.messages);
+    const view: SessionView = {
       status: session.status,
-      ...(prompt && { latestRunId: formatRunId(sessionId, prompt.id) }),
-      requests,
+      messages: rows.filter(isVisible),
+      ...(page.hasMore && page.nextCursor && { nextCursor: page.nextCursor }),
       ...outcomeOf(session),
+    };
+    if (cursor) return view;
+
+    // A long tool loop can push the newest request off the first page; read on only until one shows.
+    const older =
+      rows.some(isPrompt) || !page.hasMore || !page.nextCursor
+        ? []
+        : (
+            await collectPages(this.gateway, sessionId, {
+              limit: PAGE_SIZE,
+              cursor: page.nextCursor,
+              maxPages: MAX_PAGES - 1,
+              done: (seen) => seen.some(isPrompt),
+            })
+          ).messages;
+    const prompt = sortChronological([...older, ...rows]).findLast(isPrompt);
+    return {
+      ...view,
+      ...(prompt && { latestRunId: formatRunId(sessionId, prompt.id) }),
+      ...(session.status !== 'idle' && (await this.pending(sessionId))),
     };
   }
 
-  /**
-   * The prompts a session is blocked on. A prompt holds a tool call of a running loop, and Factory reads
-   * it from the session's computer, which a run on an environment gives up once it goes idle.
-   */
-  private async pending(session: RawSession): Promise<SessionRequest[]> {
-    return session.status === 'idle' ? [] : this.gateway.listSessionElicitations(session.sessionId);
+  /** A prompt holds a tool call of a running loop, so only a session that is not idle is asked. */
+  private async pending(sessionId: string): Promise<{ requests: SessionRequest[] } | { note: string }> {
+    try {
+      return { requests: await this.gateway.listSessionElicitations(sessionId) };
+    } catch (err) {
+      return { note: `Pending prompts could not be read (${reasonOf(err)}).` };
+    }
+  }
+
+  private forgetSettled(): void {
+    const now = this.clock.now();
+    for (const [runId, launch] of this.launches) {
+      if (launch.outcome !== 'starting' && now - launch.settledAt >= SETTLED_LAUNCH_TTL_MS) this.launches.delete(runId);
+    }
   }
 
   private fresh(at: number): boolean {
     return this.clock.now() - at < ACCEPTANCE_GRACE_MS;
   }
 
-  private async snapshot(runId: string): Promise<Run> {
+  private async look(runId: string, signal?: AbortSignal): Promise<Run> {
     const accepted = parseRunId(runId);
-    if (accepted) return this.evaluate(accepted.sessionId, accepted.messageId);
+    if (accepted) return this.evaluate(accepted.sessionId, accepted.messageId, signal);
+    this.forgetSettled();
     const launch = this.launches.get(runId);
     switch (launch?.outcome) {
       case undefined:
@@ -209,7 +245,7 @@ export class RunService {
           runId,
           state: 'unknown',
           check:
-            'This process did not start that run, or has restarted since. Nothing was started again. If Factory accepted it, find_sessions with a phrase from the prompt finds its session.',
+            'This process holds no launch with that id: another process started it, this one restarted, or Factory answered it over an hour ago. Nothing was started again. If Factory accepted it, find_sessions with a phrase from the prompt may find its session.',
         };
       case 'starting':
         return { runId, state: 'starting' };
@@ -219,88 +255,97 @@ export class RunService {
         return {
           runId,
           state: 'unknown',
-          check: `Factory gave no verdict on this launch (${launch.reason}), and it was not sent again. find_sessions with a phrase from the prompt shows whether a session started.`,
+          check: `Factory gave no verdict on this launch (${launch.reason}), and it was not sent again. find_sessions with a phrase from the prompt may show whether a session started. Do not repeat the launch before checking.`,
         };
       case 'accepted':
-        return this.evaluate(launch.sessionId, launch.messageId);
+        return this.evaluate(launch.sessionId, launch.messageId, signal);
     }
   }
 
   /** The accepted request's state, read from Factory alone so any process reaches the same answer. */
-  private async evaluate(sessionId: string, messageId: string): Promise<Run> {
+  private async evaluate(sessionId: string, messageId: string, signal?: AbortSignal): Promise<Run> {
     const ref = { runId: formatRunId(sessionId, messageId), sessionId, sessionUrl: sessionUrl(sessionId) };
-    const session = await this.gateway.getSession(sessionId);
-    if (!session) {
-      return {
-        ...ref,
-        state: 'unknown',
-        check: `Factory accepted this request, but session ${sessionId} cannot be read with this key yet. Call get_run again or open ${ref.sessionUrl}.`,
-      };
-    }
-    const [tail, requests] = await Promise.all([
-      readTail(this.gateway, sessionId, (message) => message.id === messageId),
-      this.pending(session),
-    ]);
-    if (!tail) {
-      return {
-        ...ref,
-        state: 'unknown',
-        check: `Message ${messageId} could not be located in session ${sessionId} within ${PAGE_SIZE * MAX_PAGES} messages. read_session shows what the session holds.`,
-      };
-    }
-
-    const [accepted, ...later] = tail;
-    if (!accepted) {
-      if (session.status !== 'idle' || this.fresh(session.updatedAt)) return { ...ref, state: 'running' };
-      return {
-        ...ref,
-        state: 'unknown',
-        check: `Session ${sessionId} does not hold message ${messageId}. read_session shows what the session holds.`,
-      };
-    }
-    const next = later.findIndex(isPrompt);
-    const superseded = next >= 0;
-    const replies = (superseded ? later.slice(0, next) : later).filter((message) => message.role === 'assistant');
-    const last = replies.at(-1);
-    const progress = replies.map(textOf).findLast(Boolean);
-
-    if (superseded && !last) {
-      return {
-        ...ref,
-        ...outcomeOf(session),
-        state: 'stopped',
-        reason: 'A later request took over before Droid replied to this one.',
-      };
-    }
-    if (!superseded && requests.length > 0) return { ...ref, state: 'needs_input', requests };
-    if ((superseded || session.status === 'idle') && last) {
-      if (last.isError) {
-        return {
-          ...ref,
-          ...outcomeOf(session),
-          state: 'failed',
-          reason: textOf(last) || 'Droid ended this reply with an error.',
-        };
-      }
-      if (last.endedEarly) {
-        return {
-          ...ref,
-          ...outcomeOf(session),
-          state: 'stopped',
-          reason: 'Droid was stopped before it finished this reply.',
-          ...(progress && { progress }),
-        };
-      }
-      return { ...ref, ...outcomeOf(session), state: 'complete', answer: textOf(last) };
-    }
-    if (session.status !== 'idle' || this.fresh(accepted.createdAt ?? 0)) {
-      return { ...ref, state: 'running', ...(progress && { progress }) };
-    }
-    return {
+    const unknown = (what: string, progress?: string): Run => ({
       ...ref,
-      ...outcomeOf(session),
-      state: 'stopped',
-      reason: 'The session went idle without replying to this request.',
-    };
+      state: 'unknown',
+      check: `${what} Open ${ref.sessionUrl} to see the session.`,
+      ...(progress && { progress }),
+    });
+    try {
+      const session = await this.gateway.getRunSession(sessionId, signal);
+      if (!session) {
+        return unknown(`Factory accepted this request, but session ${sessionId} cannot be read with this key yet. Call get_run again.`);
+      }
+      const walk = await collectPages(this.gateway, sessionId, {
+        limit: PAGE_SIZE,
+        maxPages: MAX_PAGES,
+        ...(signal && { signal }),
+        done: (seen) => seen.some((message) => message.id === messageId),
+      });
+      const rows = sortChronological(walk.messages);
+      const at = rows.findIndex((message) => message.id === messageId);
+      if (at < 0) {
+        if (walk.hasMore) {
+          return unknown(`Message ${messageId} is not among the newest ${PAGE_SIZE * MAX_PAGES} messages of session ${sessionId}.`);
+        }
+        if (session.status !== 'idle' || this.fresh(session.updatedAt)) return { ...ref, state: 'running' };
+        return unknown(`Session ${sessionId} does not hold message ${messageId}.`);
+      }
+      const prompt = rows[at]!;
+      if (!isPrompt(prompt)) return unknown(`Message ${messageId} is not a request in session ${sessionId}.`);
+
+      const later = rows.slice(at + 1);
+      const next = later.findIndex(isPrompt);
+      const closed = next >= 0;
+      const window = closed ? later.slice(0, next) : later;
+      const last = window.findLast((message) => message.role === 'assistant');
+      const progress = window
+        .filter((message) => message.role === 'assistant' && isVisible(message))
+        .map(textOf)
+        .findLast(Boolean);
+
+      // What the newest reply says of the turn, once the turn is known to be over.
+      const ended = !last
+        ? undefined
+        : last.isError
+          ? { state: 'failed' as const, reason: textOf(last) || 'Droid ended this reply with an error.' }
+          : last.endedEarly
+            ? {
+                state: 'stopped' as const,
+                reason: 'Droid was stopped before it finished this reply.',
+                ...(progress && { progress }),
+              }
+            : isFinalAnswer(last)
+              ? { state: 'complete' as const, answer: textOf(last) }
+              : undefined;
+
+      // An `idle` read before the transcript can be the previous turn's, and a turn can start and end
+      // around the transcript read. The turn is over only when a second read is idle too and the
+      // session did not change in between. A closed window whose reply says nothing needs no second read.
+      const after =
+        session.status === 'idle' && (ended || !closed) ? await this.gateway.getRunSession(sessionId, signal) : undefined;
+      const settled = after?.status === 'idle' && after.updatedAt === session.updatedAt;
+      if (settled && ended) return { ...ref, ...outcomeOf(after), ...ended };
+      if (closed) {
+        return unknown(
+          'A later request follows this one in the session, and Factory does not say whether this one finished with a final answer.',
+          progress
+        );
+      }
+      if (settled) {
+        if (!last && this.fresh(prompt.createdAt ?? 0)) return { ...ref, state: 'running' };
+        return unknown(
+          'The session is idle, and nothing Factory reports marks a final answer to this request: it may have been stopped, or may have ended without one.',
+          progress
+        );
+      }
+      const requests = await this.gateway.listSessionElicitations(sessionId, signal);
+      if (requests.length > 0) return { ...ref, state: 'needs_input', requests };
+      return { ...ref, state: 'running', ...(progress && { progress }) };
+    } catch (err) {
+      return unknown(
+        `Factory accepted this request, but its state could not be read (${reasonOf(err)}). Nothing was started again; call get_run again.`
+      );
+    }
   }
 }

@@ -104,7 +104,7 @@ function formatSender(msg: RawMessage): string | undefined {
   return undefined;
 }
 
-export function detectPageOrder(messages: readonly RawMessage[]): 'asc' | 'desc' {
+function detectPageOrder(messages: readonly RawMessage[]): 'asc' | 'desc' {
   if (messages.length < 2) return 'asc';
   const first = messages[0]!;
   const last = messages[messages.length - 1]!;
@@ -125,6 +125,64 @@ export function sortChronological(messages: readonly RawMessage[]): RawMessage[]
   return [...messages].sort((a, b) => {
     if (a.seq !== undefined && b.seq !== undefined && a.seq !== b.seq) return a.seq - b.seq;
     return (a.createdAt ?? 0) - (b.createdAt ?? 0);
+  });
+}
+
+/**
+ * Reads a session's messages page by page, in the order Factory returns them, until `done` accepts
+ * what has been collected, Factory has no more, or `maxPages` pages were read.
+ */
+export async function collectPages(
+  gateway: {
+    getMessages(
+      sessionId: string,
+      params?: { limit?: number; cursor?: string; role?: 'user' | 'assistant' | 'tool'; signal?: AbortSignal }
+    ): Promise<{ messages: RawMessage[]; nextCursor?: string; hasMore: boolean }>;
+  },
+  sessionId: string,
+  options: {
+    limit: number;
+    cursor?: string;
+    role?: 'user' | 'assistant' | 'tool';
+    maxPages: number;
+    signal?: AbortSignal;
+    done?: (collected: readonly RawMessage[]) => boolean;
+  }
+): Promise<{ messages: RawMessage[]; nextCursor?: string; hasMore: boolean }> {
+  const messages: RawMessage[] = [];
+  let cursor = options.cursor;
+  let hasMore = false;
+  for (let page = 0; page < options.maxPages; page++) {
+    const res = await gateway.getMessages(sessionId, {
+      limit: options.limit,
+      ...(cursor ? { cursor } : {}),
+      ...(options.role ? { role: options.role } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+    messages.push(...res.messages);
+    hasMore = res.hasMore;
+    cursor = res.nextCursor;
+    if (options.done?.(messages) || !hasMore || !cursor) break;
+  }
+  return { messages, ...(cursor ? { nextCursor: cursor } : {}), hasMore };
+}
+
+/** Messages as a transcript reader shows them: one text per message, tool calls and results as markers. */
+export function formatMessages(
+  msgs: readonly RawMessage[],
+  options: { baseOffset: number; anchorId?: string | undefined; includeToolInputs: boolean; maxChars: number }
+): FormattedSessionMessage[] {
+  return msgs.map((m, i) => {
+    const sender = formatSender(m);
+    return {
+      id: m.id,
+      index: m.seq ?? options.baseOffset + i,
+      role: m.role,
+      ...(sender ? { sender } : {}),
+      ...(m.createdAt !== undefined ? { createdAt: formatIsoTimestamp(m.createdAt) } : {}),
+      text: formatMessageBlocks(m, options.includeToolInputs, options.maxChars),
+      ...(options.anchorId && m.id === options.anchorId ? { isAnchor: true } : {}),
+    };
   });
 }
 
@@ -178,19 +236,7 @@ export class SwarmTranscriptService {
       msgs: readonly RawMessage[],
       baseOffset: number,
       anchorId?: string
-    ): FormattedSessionMessage[] =>
-      msgs.map((m, i) => {
-        const sender = formatSender(m);
-        return {
-          id: m.id,
-          index: m.seq ?? baseOffset + i,
-          role: m.role,
-          ...(sender ? { sender } : {}),
-          ...(m.createdAt !== undefined ? { createdAt: formatIsoTimestamp(m.createdAt) } : {}),
-          text: formatMessageBlocks(m, includeToolInputs, maxChars),
-          ...(anchorId && m.id === anchorId ? { isAnchor: true } : {}),
-        };
-      });
+    ): FormattedSessionMessage[] => formatMessages(msgs, { baseOffset, anchorId, includeToolInputs, maxChars });
 
     if (input.aroundMessageId) {
       const before = Math.min(Math.max(input.before ?? 5, 0), 50);
@@ -202,24 +248,20 @@ export class SwarmTranscriptService {
         );
       }
 
-      const collected: RawMessage[] = [];
-      let cursor: string | undefined;
-      let hasMore = false;
-      let anchorIdx = -1;
-      for (let page = 0; page < 10; page++) {
-        const res = await this.gateway.getMessages(session.sessionId, {
-          limit: 100,
-          ...(cursor ? { cursor } : {}),
-        });
-        collected.push(...res.messages);
-        hasMore = res.hasMore;
-        cursor = res.nextCursor;
-        anchorIdx = collected.findIndex((m) => m.id === input.aroundMessageId);
-        if (anchorIdx >= 0 && anchorIdx >= before && collected.length - 1 - anchorIdx >= after) {
-          break;
-        }
-        if (!hasMore || !cursor) break;
-      }
+      const anchorAt = (seen: readonly RawMessage[]) => seen.findIndex((m) => m.id === input.aroundMessageId);
+      const {
+        messages: collected,
+        nextCursor: cursor,
+        hasMore,
+      } = await collectPages(this.gateway, session.sessionId, {
+        limit: 100,
+        maxPages: 10,
+        done: (seen) => {
+          const at = anchorAt(seen);
+          return at >= 0 && at >= before && seen.length - 1 - at >= after;
+        },
+      });
+      const anchorIdx = anchorAt(collected);
 
       if (anchorIdx < 0) {
         return {
@@ -287,21 +329,15 @@ export class SwarmTranscriptService {
       };
     }
 
-    const collected: RawMessage[] = [...firstPage.messages];
-    let cursor: string | undefined = firstPage.nextCursor;
-    let hasMore: boolean = firstPage.hasMore;
-    for (let page = 0; page < 10 && hasMore && cursor; page++) {
-      const res = await this.gateway.getMessages(session.sessionId, {
-        limit: 100,
-        cursor,
-        ...(input.role ? { role: input.role } : {}),
-      });
-      collected.push(...res.messages);
-      hasMore = res.hasMore;
-      cursor = res.nextCursor;
-    }
+    const rest = await collectPages(this.gateway, session.sessionId, {
+      limit: 100,
+      cursor: firstPage.nextCursor,
+      ...(input.role ? { role: input.role } : {}),
+      maxPages: 10,
+    });
+    const { nextCursor: cursor, hasMore } = rest;
 
-    const chronological = sortChronological(collected);
+    const chronological = sortChronological([...firstPage.messages, ...rest.messages]);
     const slice = from === 'head' ? chronological.slice(0, limit) : chronological.slice(-limit);
     const baseOffset = from === 'head' ? 0 : Math.max(0, chronological.length - slice.length);
     const note = hasMore
